@@ -307,6 +307,33 @@ class ResponseSpectrumCaseInput(JsonModel):
         return self
 
 
+class SequenceStageInput(JsonModel):
+    """A signed proportional addition of one named static load case."""
+
+    case_name: Name
+    load_scale: FiniteFloat = 1.0
+
+    @field_validator('load_scale')
+    @classmethod
+    def validate_scale(cls, value: float) -> float:
+        """Reject a zero addition; use a nonzero signed physical multiplier.
+
+        Raises:
+            ValueError: The multiplier is zero.
+        """
+        if value == 0:
+            msg = 'Sequence stage load scale must be nonzero.'
+            raise ValueError(msg)
+        return value
+
+
+class SequenceCaseInput(JsonModel):
+    """Ordered physical loading history; execution step sizes are separate."""
+
+    name: Name
+    stages: list[SequenceStageInput] = Field(min_length=1, max_length=MAX_CASES)
+
+
 class ModelInput(JsonModel):
     """A consistent model definition, possibly an incomplete draft.
 
@@ -334,6 +361,9 @@ class ModelInput(JsonModel):
         default_factory=list, max_length=MAX_COMBINATIONS
     )
 
+    sequence_cases: list[SequenceCaseInput] = Field(
+        default_factory=list, max_length=MAX_CASES
+    )
     mass_sources: list[MassSourceInput] = Field(
         default_factory=list, max_length=MAX_CASES
     )
@@ -470,7 +500,20 @@ class ModelInput(JsonModel):
             [case.name for case in self.response_spectrum_cases],
             'Response spectrum case',
         )
-        _unique([*case_names, *modal_names, *spectrum_names], 'Analysis case')
+        sequence_names = _unique(
+            [case.name for case in self.sequence_cases], 'Sequence case'
+        )
+        _unique(
+            [*case_names, *modal_names, *spectrum_names, *sequence_names],
+            'Analysis case',
+        )
+        for sequence in self.sequence_cases:
+            stage_names = _unique(
+                [stage.case_name for stage in sequence.stages],
+                f'Static stage in {sequence.name!r}',
+            )
+            for stage_name in stage_names:
+                _reference(stage_name, case_names, 'sequence static case')
         if (
             sum(len(source.masses) for source in self.mass_sources)
             > MAX_MASS_ASSIGNMENTS

@@ -15,6 +15,7 @@ _COLLECTION_KEYS = {
     'combinations': 'name',
     'mass_sources': 'name',
     'modal_cases': 'name',
+    'sequence_cases': 'name',
     'response_spectrum_cases': 'name',
 }
 _LOAD_KEYS = {

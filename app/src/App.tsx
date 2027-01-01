@@ -14,6 +14,7 @@ import {
   validateBatchOptions,
   validateCaseBatch,
 } from "./batchResults";
+import SequenceEditor from "./SequenceEditor";
 import DynamicsEditor, { type DynamicsTab } from "./DynamicsEditor";
 import VersionHistory from "./VersionHistory";
 import { type RevisionInfo, type ProjectSnapshot } from "./projectStore";
@@ -91,6 +92,7 @@ const labels: Record<Page, string> = {
   patterns: "Load patterns",
   combinations: "Load combinations",
   dynamics: "Dynamic definitions",
+  sequences: "Static sequences",
   results: "Results",
 };
 const glyphs: Record<Page, string> = {
@@ -102,6 +104,7 @@ const glyphs: Record<Page, string> = {
   patterns: "▤",
   combinations: "⊕",
   dynamics: "≈",
+  sequences: "⇥",
   results: "≋",
 };
 const fmt = (x: number | undefined) =>
@@ -1274,6 +1277,7 @@ export default function App() {
     project.dimensionality === "2D Frame"
       ? ["E", "A", "I", "Weight/L"]
       : ["E", "A", "Iy", "Iz", "G", "J", "Weight/L"];
+  const isolatedCaseView = page === "sequences" || page === "dynamics";
   const counts: Record<Page, number> = {
     nodes: project.nodes.length,
     sections: project.sections.length,
@@ -1286,6 +1290,7 @@ export default function App() {
       (project.mass_sources?.length ?? 0) +
       (project.modal_cases?.length ?? 0) +
       (project.response_spectrum_cases?.length ?? 0),
+    sequences: project.sequence_cases?.length ?? 0,
     results: result?.steps.length || 0,
   };
   const action =
@@ -1875,6 +1880,8 @@ export default function App() {
           )}
         </>
       );
+    if (page === "sequences")
+      return <SequenceEditor project={project} onEdit={edit} onError={fail} />;
     if (page === "dynamics")
       return (
         <DynamicsEditor
@@ -2070,6 +2077,10 @@ export default function App() {
             disabled: running || !project.cases.length,
           },
           {
+            label: "Static sequences",
+            onClick: () => setPage("sequences"),
+          },
+          {
             label: "Mass sources",
             onClick: () => {
               setPage("dynamics");
@@ -2161,6 +2172,11 @@ export default function App() {
             disabled: running || !project.cases.length,
           },
           {
+            label: "Run static sequence…",
+            onClick: () => setPage("sequences"),
+            disabled: running || !project.sequence_cases?.length,
+          },
+          {
             label: "Run analysis",
             onClick: () => void analyze(),
             disabled: running || !activeCase,
@@ -2189,8 +2205,8 @@ export default function App() {
           {
             label: "Deformed shape",
             onClick: () => setShowDeformed((v) => !v),
-            disabled: !result,
-            checked: showDeformed && !!result,
+            disabled: !result || isolatedCaseView,
+            checked: showDeformed && !!result && !isolatedCaseView,
           },
           {
             label: "Show member force diagram…",
@@ -2463,9 +2479,9 @@ export default function App() {
               <label>
                 <input
                   type="checkbox"
-                  checked={showDeformed}
+                  checked={showDeformed && !isolatedCaseView}
                   onChange={(e) => setShowDeformed(e.target.checked)}
-                  disabled={!result}
+                  disabled={!result || isolatedCaseView}
                 />{" "}
                 Deformed
               </label>
@@ -2593,20 +2609,27 @@ export default function App() {
           <section className="viewport">
             <Viewport
               model={currentModel}
-              displacements={activeStep?.displacements}
+              displacements={
+                isolatedCaseView ? undefined : activeStep?.displacements
+              }
               scale={scale}
               selected={selection}
               onSelect={choose}
               onContextMenu={openContext}
               supports={project.supports}
               loads={
-                page === "patterns" ? activePattern?.loads : appliedLoads?.loads
+                isolatedCaseView
+                  ? undefined
+                  : page === "patterns"
+                    ? activePattern?.loads
+                    : appliedLoads?.loads
               }
               showDeformed={
                 showDeformed &&
                 !!result &&
                 activeDrawMode === "select" &&
-                page !== "patterns"
+                page !== "patterns" &&
+                !isolatedCaseView
               }
               showNodes={showNodes}
               draw={drawSettings}
@@ -2621,7 +2644,8 @@ export default function App() {
             {result &&
               showDeformed &&
               activeDrawMode === "select" &&
-              page !== "patterns" && (
+              page !== "patterns" &&
+              !isolatedCaseView && (
                 <span>
                   <i className="legend deform" /> Deformed · ×{scale}
                 </span>
@@ -2630,11 +2654,15 @@ export default function App() {
               <i className="legend selected" /> Selection
             </span>
             <span className="right">
-              {page === "patterns" && activePattern
-                ? "Pattern " + activePattern.name + " · "
-                : activeCase
-                  ? "Case " + activeCase.name + " · "
-                  : ""}
+              {page === "sequences"
+                ? "Sequence model geometry · "
+                : page === "dynamics"
+                  ? "Dynamic model geometry · "
+                  : page === "patterns" && activePattern
+                    ? "Pattern " + activePattern.name + " · "
+                    : activeCase
+                      ? "Case " + activeCase.name + " · "
+                      : ""}
               {project.units} · {project.nodes.length} nodes ·{" "}
               {project.beams.length} members
             </span>
@@ -2684,15 +2712,15 @@ export default function App() {
           <Inspector
             project={project}
             selection={selection}
-            result={result}
+            result={isolatedCaseView ? null : result}
             step={step}
           />
           <div className="inspector-note">
             <strong>Analysis scope</strong>
             <p>
-              Elastic beam-column models · linear static analysis. Coordinates,
-              section properties, loads and results use the declared consistent
-              unit system. No design checks.
+              Elastic frame members · independent and retained-state static,
+              linear modal and SRSS analysis. Coordinates, properties, loads
+              and results use the declared consistent unit system. No design checks.
             </p>
           </div>
         </aside>

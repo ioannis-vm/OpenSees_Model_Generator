@@ -107,3 +107,62 @@ Native tests independently construct OpenSees gravity/continuation domains
 for 2D and 3D PDelta and Corotational columns and compare every converged
 step's displacements, reactions and member end actions. A separate linear
 UDL-plus-point-load case confirms retained loads and signed unloading.
+
+## Studio model and headless sequence runs
+
+Store the ordered physical loading history in the model-only document, alongside
+its independent static cases. A stage refers to a distinct existing static
+case, with a finite, nonzero signed scale:
+
+```json
+{
+  "sequence_cases": [
+    {
+      "name": "Gravity then wind",
+      "stages": [
+        {"case_name": "Gravity", "load_scale": 1.5},
+        {"case_name": "Wind", "load_scale": -2.0}
+      ]
+    }
+  ]
+}
+```
+
+The excerpt assumes both static cases and valid geometry, sections, and supports
+already exist in the document. Stage order, references and multipliers affect
+the model fingerprint and model diff. The number of load increments is a run
+setting, not a physical revision. Execute directly:
+
+```bash
+python -m osmg.app.sequence_workflow model.json --sequence "Gravity then wind" --steps 3 4
+```
+
+The local Studio API accepts `POST /api/sequence-run` with
+`{"model": <model document>, "case_name": "Gravity then wind", "steps": [3, 4]}`.
+Each ordered count is a positive integer. The worker is isolated; no run data
+are written into the model or revision store.
+
+The JSON result records model and exact execution input SHA-256 hashes, a unique
+run ID, timestamps, native solver/version/settings and stage completion status.
+Each stage reports prior held cases, requested and completed steps, actual
+convergence status, and complete sampled total nodal displacements, reactions
+and native local member end resisting actions. Load factors apply only to the
+active stage (progress from zero to one); previous patterns stay at their full
+factors. Physical prescribed multipliers may be negative. If a native stage
+fails, the response retains its last complete converged samples (if any); later
+stages remain `not_run` with no samples. The API returns this partial envelope
+and the CLI writes it to stdout and exits with solver-failure code 4. Worker
+crashes/timeouts cannot report unrecorded samples. There is no frozen tangent,
+code design check, or assumption that an incomplete analysis is acceptable.
+
+
+In Studio, open [the analysis cases example](../examples/studio_analysis_cases.osmg.json).
+Use **Define → Static sequences** to edit the order and signed scale of the
+stages; enter increments only in the separate execution controls. Run the named
+sequence and inspect a stage, step, and native total-response table. In this
+Linear cantilever the gravity stage compresses the column and the reversed wind
+addition produces -0.0225 m horizontal tip displacement with gravity held.
+The actual PDelta continuation is verified separately in native tests.
+A failed stage's converged samples remain available, and not-run stages
+do not fabricate responses. Saving the model or committing a model revision
+does not save stage steps, completion status or computed samples.

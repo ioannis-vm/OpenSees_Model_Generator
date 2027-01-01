@@ -27,6 +27,7 @@ from osmg.app.member_demands import (
     MemberDemandResponse,
     derive_member_demands,
 )
+from osmg.app.modal_api import register_modal_routes
 from osmg.app.project_api import register_project_routes
 from osmg.app.project_store import ProjectStore
 from osmg.app.schemas import (
@@ -34,6 +35,7 @@ from osmg.app.schemas import (
     AnalyzeResponse,
     canonical_analyze_input_json,
 )
+from osmg.app.sequence_api import register_sequence_routes
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -230,6 +232,8 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     register_project_routes(application, store)
+    register_sequence_routes(application, _WORKERS)
+    register_modal_routes(application, _WORKERS)
 
     if ui_directory is not None:
         if not (ui_directory / 'index.html').is_file():

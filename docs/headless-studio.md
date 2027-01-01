@@ -34,8 +34,8 @@ There are two explicit validation scopes:
   SHA-256, units, and object/load counts. Reference-consistent drafts can be
   empty or incomplete, and saved execution options (selected case/steps) are
   ignored. It does not start a solver or imply run readiness. Counts include
-  named load patterns, static/modal/spectrum cases, mass sources, combinations
-  and stored nodal mass assignments. The `inline_case_*` and `pattern_*`
+  named load patterns, static/modal/spectrum/sequence cases, mass sources,
+  combinations, stored sequence stages and nodal mass assignments. The `inline_case_*` and `pattern_*`
   load counts distinguish inline and reusable assignments; `nodal_loads` and
   `member_loads` are their respective totals. These are counts of stored
   records, including any zero assignments, not effective loads in a selected

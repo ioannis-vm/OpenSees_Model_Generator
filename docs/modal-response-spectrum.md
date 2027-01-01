@@ -1,4 +1,4 @@
-# Headless modal and response spectrum demands
+# Studio and headless modal and response spectrum demands
 
 A model revision can include named explicit nodal mass sources, native modal
 cases, and user-defined pseudo-acceleration spectra. These are model inputs,
@@ -87,3 +87,30 @@ code-generated spectra are **not** implemented here. SRSS peaks are not a
 simultaneous signed displacement state or a valid deformed shape.
 Results are explicit separate output; no project history commit or
 automatic archival occurs.
+
+
+## Studio and direct local HTTP API
+
+Open [the analysis cases example](../examples/studio_analysis_cases.osmg.json)
+in Studio. Under **Define → Modal cases**, choose Modes and run it.
+The pane shows native periods, directional participating mass, raw eigenvectors
+and a normalized projected shape (straight member chords, arbitrary sign and
+amplitude, not physical displacement). Select **Response spectra**, choose RSX
+and optionally add a relative displacement between N1 and N2 in the horizontal
+direction before running. For this linear cantilever the first period is about
+0.210744 s; the horizontal SRSS relative displacement is 0.00225 m. Displayed
+SRSS values are unsigned, not a displaced geometry. These results are discarded
+on model edits or request changes and do not enter model revisions.
+
+Send the same input directly to the local service without using Studio:
+
+```json
+{"model": "<complete model document object>", "kind": "spectrum", "case_name": "RSX",
+ "relative": [{"node_i": "N1", "node_j": "N2", "dof": 1}]}
+```
+
+Replace the model placeholder with the actual model JSON object. POST to
+`/api/modal-run` (for a modal run, use kind `"modal"`, the modal case name,
+and an empty relative array). The typed endpoint validates request references,
+result provenance, node-vector dimensions and returned modes; both static and
+dynamic runs share the bounded worker pool.

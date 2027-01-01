@@ -1,10 +1,12 @@
 # OSMG Studio development checkpoint (night of December 31)
 
-Local integration verification in the first development pass included **329
-Python tests**, focused CLI count regressions, 25 frontend model/drawing/result
-tests, production build and real Chromium native solve, revision-history and
-independent batch/partial-failure smoke tests. The preceding published checkpoints
-passed all four remote GitHub Actions workflows.
+Latest local integration verification (January 1, 00:29 Pacific):
+**337 Python tests, 31 frontend model/drawing/result tests, five real Chromium
+native workflows** (static, independent batch, retained-state sequence
+including partial failure, modal/SRSS, immutable history), production build,
+Ruff check/format and spelling all passed. The completed preceding remote
+checkpoint passed all four GitHub Actions workflows; remote CI for this
+checkpoint is to be verified separately.
 
 The development target is a deadline-oriented structural analysis workbench
 with SAP2000-like modeling and demand-inspection behavior, using explicit
@@ -37,17 +39,22 @@ interfaces share the canonical validated model.
   a Set Cases to Run dialog and in-session results, not a persistent run
   archive. Linear postprocessed combinations are distinct from simultaneous
   pattern loading. Geometric nonlinear transformations reject unsupported
-  member-load/linear-superposition combinations. A separate Python native
-  retained-state sequence workflow holds successful earlier stage loads; it is
-  not the same as a frozen-tangent incremental load case.
+  member-load/linear-superposition combinations. Named retained-state static
+  sequences now store ordered earlier load additions and hold their converged loads during later
+  stages. Native CLI, API and Studio all expose stage steps, completion and
+  total samples (including partial results); it is not the same as a
+  frozen-tangent incremental load case.
 - **Demands:** actual local native member end actions, nodal displacements and
   reactions, exact signed uniform-member section-force extrema and governing
   stations, selected-member diagram and explicit result exports. The native
   chart verifies source inputs and equilibrium; it does not invent a result
   for an unsupported non-linear state. Python modal/SRSS and headless named
   explicit mass/modal/spectrum definitions return modal and relative response
-  demands; the GUI edits these definitions but does not pretend to execute
-  modal/spectrum cases. CQC and modal force recovery remain future work.
+  demands; the GUI edits and executes these definitions using the same
+  native worker. Modal periods, directional mass participation and a normalized projected
+  eigenvector view are available. Unsigned SRSS nodal and within-mode
+  relative responses are shown in tables, never as a simultaneous deformed
+  shape. CQC and modal force recovery remain future work.
 - **Engineering productivity:** a 27-node, 42-member two-story framing recipe
   uses named nonuniform grids, user sections, explicit base restraints and
   floor force distributions. It emits canonical model-only JSON with reusable
@@ -65,6 +72,9 @@ python -m osmg.app.cli validate-model examples/studio_cantilever.osmg.json
 python -m osmg.app.cli solve examples/studio_cantilever.osmg.json --case WIND
 python -m examples.building_frame --patterns --model building-model.json
 python -m osmg.app.cli run-cases building-model.json --all --jobs 2
+python -m osmg.app.sequence_workflow examples/studio_analysis_cases.osmg.json --sequence "Gravity then reversed wind" --steps 3 4
+python -m osmg.app.modal_workflow examples/studio_analysis_cases.osmg.json --modal Modes
+python -m osmg.app.modal_workflow examples/studio_analysis_cases.osmg.json --spectrum RSX --relative N1 N2 1
 ```
 
 See [headless Studio](headless-studio.md), [model revisions](project-revisions.md),
@@ -83,12 +93,11 @@ diff, revert, solve, or inspect a model by the direct interfaces.
    replicate and explicit assignment copying; reusable named materials and
    catalog section UI. Native offsets/releases/springs need formulation-specific
    verification before they become simple assignment flags.
-2. Model-defined sequential analysis dependencies and direct/GUI execution;
-   never substitute independent proportional load cases for retained preload,
-   or a general continuation for a verified frozen-tangent analysis.
-3. Direct/GUI modal and spectrum selection and meaningful mode/relative demand
-   tables. Extend to time history only with explicit record, unit and damping
-   conventions and numerical benchmarks.
+2. Improve integrated case selection and result browsing across independent,
+   retained-state and dynamic runs; keep frozen-tangent analysis a distinct
+   future implementation, not a synonym for continuation.
+3. Extend dynamic cases to time history only with explicit record, unit and
+   damping conventions and numerical benchmarks.
 4. Efficient all-member result diagrams, story and member demand tables,
    explicit topology/response schemas for shell and solid elements, object-to-
    analysis-element mapping and mesh/constraint validation.

@@ -1,5 +1,7 @@
-/** Model-only mass, modal and response-spectrum definitions. No browser solve. */
+/** Dynamic definitions and native modal / response spectrum execution. */
 import { useState } from "react";
+import DynamicRun from "./DynamicRun";
+import { dynamicSessionKey } from "./dynamicResults";
 import { DesktopDialog } from "./StudioDialogs";
 import {
   type Project,
@@ -155,9 +157,8 @@ export default function DynamicsEditor({
         </button>
       </div>
       <p className="table-note">
-        Model definitions only in Studio. Modal and response spectrum execution
-        is through the headless native workflow. No automatic mass conversion or
-        generated code spectrum.
+        Native modal and response spectrum execution uses these model definitions.
+        No automatic mass conversion or generated code spectrum.
       </p>
       {tab === "mass" && (
         <>
@@ -405,6 +406,7 @@ export default function DynamicsEditor({
           )}
         </>
       )}
+      {tab !== "mass" && <DynamicRun key={dynamicSessionKey(project, tab)} project={project} kind={tab} disabled={disabled} />}
       {dialog && (
         <DynamicDefinitionDialog
           project={project}

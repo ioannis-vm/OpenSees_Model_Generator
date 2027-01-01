@@ -52,6 +52,8 @@ export type ResponseSpectrumCase = {
   periods: number[];
   accelerations: number[];
 };
+export type SequenceStage = { case_name: string; load_scale?: number };
+export type SequenceCase = { name: string; stages: SequenceStage[] };
 export type Project = {
   name: string;
   dimensionality: Dimension;
@@ -65,6 +67,7 @@ export type Project = {
   combinations?: LoadCombination[];
   mass_sources?: MassSource[];
   modal_cases?: ModalCase[];
+  sequence_cases?: SequenceCase[];
   response_spectrum_cases?: ResponseSpectrumCase[];
 };
 export type ViewModel = {
@@ -120,6 +123,7 @@ export type Page =
   | "patterns"
   | "combinations"
   | "dynamics"
+  | "sequences"
   | "results";
 export const example: Project = {
   name: "Cantilever · verification model",
@@ -459,10 +463,42 @@ export function validateProject(value: unknown): asserts value is Project {
   names(masses, "mass source");
   names(modal, "modal case");
   names(spectra, "response spectrum case");
-  const allNames = [...p.cases, ...modal, ...spectra].map((c) => c.name);
+  const sequences = p.sequence_cases === undefined ? [] : p.sequence_cases;
+  if (!Array.isArray(sequences) || sequences.length > 50)
+    throw Error("Invalid sequence cases (maximum 50).");
+  names(sequences, "sequence case");
+  const staticNames = new Set(p.cases.map((c) => c.name));
+  for (const sequence of sequences) {
+    if (
+      Object.keys(sequence).some((key) => key !== "name" && key !== "stages") ||
+      sequence.name.length > 80 ||
+      /[<>:"/\\|?*\x00-\x1f\x7f]/.test(sequence.name) ||
+      !Array.isArray(sequence.stages) ||
+      sequence.stages.length < 1 ||
+      sequence.stages.length > 50 ||
+      sequence.stages.some(
+        (stage) =>
+          !stage ||
+          Object.keys(stage).some(
+            (key) => key !== "case_name" && key !== "load_scale",
+          ) ||
+          !staticNames.has(stage.case_name) ||
+          (stage.load_scale !== undefined &&
+            (typeof stage.load_scale !== "number" ||
+              !Number.isFinite(stage.load_scale) ||
+              stage.load_scale === 0)),
+      ) ||
+      new Set(sequence.stages.map((stage) => stage.case_name)).size !==
+        sequence.stages.length
+    )
+      throw Error(
+        "Sequence cases require ordered distinct existing static cases with finite nonzero signed load scales, without run settings.",
+      );
+  }
+  const allNames = [...p.cases, ...modal, ...spectra, ...sequences].map((c) => c.name);
   if (new Set(allNames).size !== allNames.length)
     throw Error(
-      "Static, modal and response spectrum case names must be unique together.",
+      "Static, modal, response spectrum and sequence case names must be unique together.",
     );
   if (
     masses.some(
@@ -528,6 +564,7 @@ export function allAnalysisCaseNames(project: Project): string[] {
     ...project.cases,
     ...(project.modal_cases ?? []),
     ...(project.response_spectrum_cases ?? []),
+    ...(project.sequence_cases ?? []),
   ].map((c) => c.name);
 }
 export function renameMassSource(
@@ -766,7 +803,31 @@ export function replaceMember(
   validateProject(updated);
   return updated;
 }
-/** Rename a model load case and every explicit combination reference atomically. */
+export function replaceSequenceCase(
+  project: Project,
+  originalName: string | undefined,
+  sequence: SequenceCase,
+): Project {
+  if (originalName !== undefined &&
+    !project.sequence_cases?.some((c) => c.name === originalName))
+    throw Error("Sequence case not found.");
+  const sequence_cases =
+    originalName === undefined
+      ? [...(project.sequence_cases ?? []), sequence]
+      : (project.sequence_cases ?? []).map((c) =>
+          c.name === originalName ? sequence : c,
+        );
+  const updated = { ...project, sequence_cases };
+  validateProject(updated);
+  return updated;
+}
+export function deleteSequenceCase(project: Project, name: string): Project {
+  return {
+    ...project,
+    sequence_cases: (project.sequence_cases ?? []).filter((c) => c.name !== name),
+  };
+}
+/** Rename a model load case and every explicit combination and sequence reference atomically. */
 export function renameLoadCase(
   project: Project,
   oldName: string,
@@ -786,6 +847,18 @@ export function renameLoadCase(
     cases: project.cases.map((c) =>
       c.name === oldName ? { ...c, name: newName } : c,
     ),
+    ...(project.sequence_cases
+      ? {
+          sequence_cases: project.sequence_cases.map((sequence) => ({
+            ...sequence,
+            stages: sequence.stages.map((stage) =>
+              stage.case_name === oldName
+                ? { ...stage, case_name: newName }
+                : stage,
+            ),
+          })),
+        }
+      : {}),
     ...(project.combinations
       ? {
           combinations: project.combinations.map((c) => ({
@@ -812,6 +885,15 @@ export function deleteLoadCase(project: Project, name: string): Project {
     throw Error(
       "Remove the case from load combinations first: " +
         references.map((c) => c.name).join(", ") +
+        ".",
+    );
+  const sequences = (project.sequence_cases ?? []).filter((c) =>
+    c.stages.some((stage) => stage.case_name === name),
+  );
+  if (sequences.length)
+    throw Error(
+      "Remove the case from retained-state sequences first: " +
+        sequences.map((c) => c.name).join(", ") +
         ".",
     );
   return { ...project, cases: project.cases.filter((c) => c.name !== name) };

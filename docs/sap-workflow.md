@@ -12,7 +12,7 @@ The reference below is based on CSI's public SAP2000 documentation and the
 OpenSeesPy command reference, checked January 1, 2027. The descriptions of
 Studio's capabilities reflect the workbench development snapshot including
 the native retained-state sequence, the explicit case-batch API, and the
-headless modal/spectrum workflow. Consult the corresponding tests and
+Studio and headless modal/spectrum workflows. Consult the corresponding tests and
 [native analysis contract](static-analysis-api.md) for exact supported inputs.
 **Studio** denotes a GUI action available in this snapshot. **Headless/API**
 denotes a validated direct CLI, JSON or Python service without implying a GUI
@@ -52,8 +52,8 @@ separate model format or the only way to execute an engineering workflow.
 | Edit and replicate | Replication by translation, rotation or reflection can transfer chosen assignments. Groups enable selection/assignment by engineering purpose. [Replicate](https://docs.csiamerica.com/help-files/sap/Menus/Edit/Replicate.htm), [Select Groups](https://docs.csiamerica.com/help-files/sap/Menus/Select/Select/Select_Groups.htm) | **Studio:** named tables and contextual edits, dependency-aware deletes, member splitting and undo/redo. **Headless:** explicit scripted building generation. | Preview/commit batch move and replicate operations (linear, then mirror/radial); selectively transfer compatible assignments, rotate local-direction references intentionally and remap names without creating duplicate physical connections. |
 | Assign restraints, property, axes, releases | Assign after selection and inspect the object on right click. Joint restraints use joint axes; frame orientation and end releases are separate assignments. [Joint Restraints](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Joint/Joint_Restraints.htm), [Frame Axes](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Frame/Frame_Local_Axes.htm), [Releases](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Frame/Frame_Releases_and_Partial_Fixity.htm) | **Studio and native static request:** fixed DOFs, sections, i/j ordering, explicit per-member Linear/PDelta/Corotational and 3D local angle, including member property dialog. [Transformation contract](member-transformations.md) validates orientation and rejects uniform member loads on non-Linear members and invalid linear superposition. | Named/batch property and restraint assignments, axis visualization and validated bending releases, partial fixity, rigid offsets, springs and constraints. Preserve physical orientation when connectivity is reversed; do not fake a frame release by unfixing a shared joint. |
 | Loads, cases and combinations | Named patterns organize assignments; named analysis cases specify what is applied and how it is solved; result combinations act on computed responses. [Patterns](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Pattern/Define_Load_Patterns.htm), [Cases](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Define_Load_Cases.htm), [Combinations](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Combination/Load_Combination.htm) | **Studio and model schema:** distinct reusable patterns and assignments, independent static cases with explicit simultaneous pattern factors, named user-factor response-combination definitions. Legacy inline cases remain valid but cannot mix assignment sources. **Headless:** solve each case with its actual factored patterns, or combine compatible linear completed results and identify governing extrema. No automatic code factors or self-weight loading. | Complete batch pattern assignments and combination result browsing in Studio; combination diagrams only under the verified compatible linear contract. Define dependent analysis recipes separately from run selection, and clearly show effective loads before execution. |
-| Mass and dynamic functions | Mass derives from explicit mass sources; modal analysis and spectrum/time-history functions are defined independently of static load assignments. [Mass Source](https://docs.csiamerica.com/help-files/sap/Menus/Define/Mass_Source.htm), [Modal Form](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Modal_Form.htm) | **Headless/native:** [named explicit diagonal nodal mass sources, modal cases and SRSS spectrum cases](modal-response-spectrum.md) are model definitions and revision-diff data; isolated modal/spectrum CLI and Python run actual unstressed Linear eigenanalysis and modal displacements/participations and unsigned SRSS nodal or relative peaks. **Studio:** model-only mass source, modal and explicit spectrum editors with safe references. No browser modal/RSA solve or result UI yet; low-level transient/pushover remain native. | Studio modal/spectrum execution dialogues, eigenmode and participation tables and correctly labeled SRSS results. Explicit engineer-defined weight-to-mass rules, later verified time-history inputs/damping, CQC, modal member demands and missing-mass treatment; no automatic adequacy or code spectra. |
-| Analyze | Select which cases to execute, automatically satisfy prerequisites, distinguish never run / blocked / incomplete / completed, review solver log. [Set Cases to Run](https://docs.csiamerica.com/help-files/sap/Menus/Analyze/Set_Load_Cases_to_Run_and_Run_Analysis.htm), [Analysis Options](https://docs.csiamerica.com/help-files/sap/Menus/Analyze/Set_Analysis_Options.htm) | **Studio:** single static cases or explicit Set Cases to Run dialog, independent sequential/parallel batch execution, per-case success/partial failure, cached in-session inspection without rerun and actual native step/result provenance. **Headless/API:** explicit case selection, bounded parallel [independent batch API](batch-analysis-api.md), partial/failed outcomes and checked complete results. **Native Python:** [retained-state static sequence](static-sequence.md) with staged load additions, converged domain carryover and not-run successors; not a GUI or frozen tangent solve. | Explicit case-dependency and sequential loading controls with verified preload/step status; extend the current ephemeral per-case result browser to dependent and dynamic cases. Keep solver settings visible; never mix independent, sequential or frozen-reference analysis semantics. |
+| Mass and dynamic functions | Mass derives from explicit mass sources; modal analysis and spectrum/time-history functions are defined independently of static load assignments. [Mass Source](https://docs.csiamerica.com/help-files/sap/Menus/Define/Mass_Source.htm), [Modal Form](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Modal_Form.htm) | **Headless/native:** [named explicit diagonal nodal mass sources, modal cases and SRSS spectrum cases](modal-response-spectrum.md) are model definitions and revision-diff data; isolated modal/spectrum CLI and Python run actual unstressed Linear eigenanalysis and modal displacements/participations and unsigned SRSS nodal or relative peaks. **Studio:** model-only mass source, modal and explicit spectrum editors with safe references, isolated native execution, period/participation tables, projected eigenvector shapes and unsigned SRSS nodal/relative demand tables. Low-level transient/pushover remain native. | Explicit engineer-defined weight-to-mass rules, later verified time-history inputs/damping, CQC, modal member demands and missing-mass treatment; no automatic adequacy or code spectra. |
+| Analyze | Select which cases to execute, automatically satisfy prerequisites, distinguish never run / blocked / incomplete / completed, review solver log. [Set Cases to Run](https://docs.csiamerica.com/help-files/sap/Menus/Analyze/Set_Load_Cases_to_Run_and_Run_Analysis.htm), [Analysis Options](https://docs.csiamerica.com/help-files/sap/Menus/Analyze/Set_Analysis_Options.htm) | **Studio:** single static cases or explicit Set Cases to Run dialog, independent sequential/parallel batch execution, per-case success/partial failure, cached in-session inspection without rerun and actual native step/result provenance. **Headless/API:** explicit case selection, bounded parallel [independent batch API](batch-analysis-api.md), partial/failed outcomes and checked complete results. **Studio, API and native Python:** [retained-state static sequence](static-sequence.md) with named staged load additions, separate run step counts, converged domain carryover and not-run successors; total response inspection. Not a frozen tangent solve. | Unify the independent, sequence and dynamic case selection and ephemeral result browsers without conflating their different execution contracts. Keep solver settings visible; never mix independent, sequential or frozen-reference analysis semantics. |
 | Inspect and export demands | Select case/combination, force component, output station spacing, step; view diagrams, detailed object output, and tabular results. [Force Diagrams](https://docs.csiamerica.com/help-files/sap/Menus/Display/Show_Forces_Stresses/Show_Forces_Stresses_Frames_Cables_Tendons.htm), [Output Stations](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Frame/Frame_Output_Stations.htm), [Tables](https://docs.csiamerica.com/help-files/sap/Database_Tables/Choose_Tables_For_Form.htm) | **Studio:** deformed shape, recorded-step selector, named displacement/reaction/end-action tables and JSON/CSV export; selected-member diagram/detail uses the demand API for verified Linear member section cuts, signed components and exact governing stations. **Native/API:** [uniform-load cut and result convention](frame-demand-results.md), exact extrema and checked provenance. Non-Linear member end actions are available but not reconstructed section diagrams. | Full-model force-diagram overlays and case/compatible-combination browsing, governing station and source in exportable tables, then discontinuity/offset-aware and shell/solid responses. Distinguish native end actions, signed section demands and stress. |
 | Save, revise, stale output | Automatically lock after analysis; unlocking normally discards results; editing a case invalidates dependent cases. [Model Lock](https://docs.csiamerica.com/help-files/sap/Menus/Options/Locking_and_Unlocking_the_Model.htm), [Case Dependencies](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Define_Load_Cases.htm) | **Studio:** versioned project files, model-only undo/redo/dirty state, stale result clearing, opt-in local revision history/commit/diff/revert UI with conflict-safe compare-and-swap. **Headless/API:** reference-valid draft validation, immutable model snapshots, compare-and-swap commits and independent execution; [revision contract](project-revisions.md) excludes run selection/results. | Connect per-case status and inspectable results to immutable model/request identities, explicit dependency invalidation, and clear revision comparison in the user workflow. Never make edits to a solved snapshot or store analysis products in model revisions. |
 
@@ -148,7 +148,7 @@ previous converged state. Keep three clearly distinguished execution recipes:
 1. **Implemented, Studio and headless/API:** independent solve from the
    initialized model, with the selected simultaneous pattern factors.
    Batch runs remain independent from one another.
-2. **Implemented, native Python:** [state-dependent static continuation](static-sequence.md).
+2. **Implemented, Studio, API, headless and native Python:** [state-dependent static continuation](static-sequence.md).
    Solve an explicit preload, require successful
    convergence, keep the committed domain and freeze existing patterns using
    [`loadConst`](https://openseespydoc.readthedocs.io/en/stable/src/loadConst.html).
@@ -160,8 +160,9 @@ previous converged state. Keep three clearly distinguished execution recipes:
    local end actions at each stage's own load factor, with explicit case
    scales and failed/not-run stages. It does not return incremental deltas
    automatically, does not reinitialize between stages, and is not frozen
-   tangent analysis. It has bounded fixed-support elastic-frame scope and
-   is not yet a Studio/REST sequence workflow.
+   tangent analysis. It has bounded fixed-support elastic-frame scope; the
+   model stores named ordered cases/scales, and run step counts stay outside
+   model revisions.
 3. **Not implemented:** a verified linearized solve about a specified
    committed reference stiffness, with that reference identified and only
    the requested incremental loading reported. This remains a separate
@@ -198,8 +199,10 @@ child process when explicitly requested. It checks unstressed Linear
 members, diagonal nodal masses and modal bounds, and reports labeled
 periods, participation properties, signed modal contributions and unsigned
 SRSS nodal/relative peak estimates under well-separated-mode assumptions.
-It does not expose a Studio modal/RSA solve or automatically combine
-directions; CQC, complete modal force recovery, prestressed modal states
+Studio exposes native modal and spectrum runs with a schematic projected
+eigenvector view, directional participation and unsigned peak tables. It
+does not automatically combine directions; CQC, complete modal force
+recovery, prestressed modal states
 and code spectra remain outside current support. For time history, expose acceleration/time units, damping,
 sampling and integration settings, and whether reported displacements or
 accelerations are relative/absolute (see
@@ -291,19 +294,18 @@ results and verification together), not extra menu entries alone.
 4. **Analysis selection, dependencies and result browsing.** Studio now
    supports explicit independent case selection, per-case completion/failure
    and browsing current complete results without model-history commits.
-   Expose native retained-state sequences with
-   explicit load additions, dependency/status display and total vs
-   incremental response labeling. Keep any future frozen-tangent option
+   Retained-state sequences now have explicit ordered load additions,
+   stage/status display and total response labeling. Integrate their result
+   browsing with the broader analysis workspace. Keep any future frozen-tangent option
    distinct. Finish compatible linear combination browsing, full-model
    member-force overlays and exact station tables. Verify actual case
    selection, partial/blocked runs, native equilibrium, provenance, model-edit
    invalidation and concurrent independent workers.
 5. **Mass and modal/spectrum UI, then dynamic cases.** Studio now edits and
    inspects explicit nodal mass sources, modal cases and SRSS spectrum
-   definitions. Connect its run and result display to the verified direct
-   workflow. Show mode shapes
-   and participation and unsigned SRSS responses correctly, never as a
-   simultaneous deformed shape. Extend with independently verified
+   definitions and executes the same verified direct workflow. It shows
+   projected mode shapes, participation and unsigned SRSS responses correctly,
+   never as a simultaneous deformed shape. Extend with independently verified
    time-history settings and response types; test unit conversions,
    damping, modal normalization, relative response and unsupported-state
    rejection. No automatic code spectrum/adequacy decision.

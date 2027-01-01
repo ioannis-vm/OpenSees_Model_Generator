@@ -322,6 +322,7 @@ def _validated_model(args: argparse.Namespace) -> dict[str, Any]:
         'mass_sources',
         'modal_cases',
         'response_spectrum_cases',
+        'sequence_cases',
     )
     counts = {kind: len(document[kind]) for kind in collections}
     # Count stored assignment records once, independent of which cases use
@@ -337,6 +338,9 @@ def _validated_model(args: argparse.Namespace) -> dict[str, Any]:
         counts[f'inline_case_{response}'] = inline_count
         counts[f'pattern_{response}'] = pattern_count
         counts[response] = inline_count + pattern_count
+    counts['sequence_stages'] = sum(
+        len(sequence['stages']) for sequence in document['sequence_cases']
+    )
     counts['nodal_mass_assignments'] = sum(
         len(source['masses']) for source in document['mass_sources']
     )

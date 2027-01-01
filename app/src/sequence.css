@@ -1,0 +1,8 @@
+.sequence-editor { color: #304b5f; }
+.sequence-note { font-size: 12px; line-height: 1.5; padding: 0 12px; color: #506a80; }
+.sequence-field { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; }
+.sequence-buttons { display: flex; gap: 4px; }
+.sequence-actions { display: flex; gap: 8px; align-items: center; padding: 10px 12px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.sequence-title { font-size: 14px; margin: 14px 12px 8px; }
+.sequence-error { margin: 10px 12px; color: #a72929; font-size: 12px; padding: 8px; background: #fff1f1; }
+.sequence-editor details dd { overflow-wrap: anywhere; margin: 0 0 8px; font-family: ui-monospace, monospace; }

@@ -273,6 +273,8 @@ def test_validate_model_accepts_drafts_without_execution() -> None:
         'mass_sources',
         'modal_cases',
         'response_spectrum_cases',
+        'sequence_cases',
+        'sequence_stages',
         'nodal_mass_assignments',
         'inline_case_nodal_loads',
         'inline_case_member_loads',
@@ -362,6 +364,15 @@ def test_validate_model_reports_stored_pattern_and_mass_assignments() -> None:
             'accelerations': [4.0, 4.0],
         },
     ]
+    project['sequence_cases'] = [
+        {
+            'name': 'Gravity then wind',
+            'stages': [
+                {'case_name': 'Gravity', 'load_scale': 1},
+                {'case_name': 'Wind', 'load_scale': -2},
+            ],
+        }
+    ]
     result = _success(_run('validate-model', '-', stdin=json.dumps(project)))
     assert result['status'] == 'model_valid'
     assert result['counts'] == {
@@ -375,6 +386,8 @@ def test_validate_model_reports_stored_pattern_and_mass_assignments() -> None:
         'mass_sources': 2,
         'modal_cases': 2,
         'response_spectrum_cases': 1,
+        'sequence_cases': 1,
+        'sequence_stages': 2,
         'inline_case_nodal_loads': 1,
         'inline_case_member_loads': 1,
         'pattern_nodal_loads': 2,

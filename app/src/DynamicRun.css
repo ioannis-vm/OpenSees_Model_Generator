@@ -1,0 +1,9 @@
+.dynamic-run { margin-top: 12px; padding: 12px; border-top: 1px solid var(--line, #dbe4eb); min-width:0; }
+.dynamic-run-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0; }
+.dynamic-run-controls label { display:flex; align-items:center; gap:6px; }
+.dynamic-run h3 { margin:8px 0; font-size:14px; }
+.dynamic-run h4 { margin:12px 0 6px; }
+.dynamic-run .table-scroll { max-height: 280px; overflow:auto; }
+.dynamic-run dd { overflow-wrap:anywhere; margin: 0 0 8px; }
+.dynamic-mode-diagram { margin:8px 0; border:1px solid var(--line,#dbe4eb); padding:8px; }
+.dynamic-mode-diagram svg { display:block; width:100%; height:190px; background:#f4f7f9; }

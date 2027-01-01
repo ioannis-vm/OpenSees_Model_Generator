@@ -99,6 +99,7 @@ function completeModel(value: unknown): Project {
     "load_patterns",
     "mass_sources",
     "modal_cases",
+    "sequence_cases",
     "response_spectrum_cases",
   ]);
   if (Object.keys(model).some((key) => !allowed.has(key)))

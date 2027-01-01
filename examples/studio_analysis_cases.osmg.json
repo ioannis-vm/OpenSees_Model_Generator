@@ -1,0 +1,127 @@
+{
+  "name": "Cantilever - static sequence and dynamics",
+  "dimensionality": "2D Frame",
+  "units": "N-m",
+  "nodes": [
+    {
+      "name": "N1",
+      "coordinates": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "N2",
+      "coordinates": [
+        0.0,
+        3.0
+      ]
+    }
+  ],
+  "sections": [
+    {
+      "name": "S1",
+      "e_mod": 200000000000.0,
+      "area": 0.02,
+      "inertia": 4e-05
+    }
+  ],
+  "beams": [
+    {
+      "name": "B1",
+      "start": "N1",
+      "end": "N2",
+      "section": "S1"
+    }
+  ],
+  "supports": [
+    {
+      "node": "N1",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "WIND",
+      "loads": [
+        {
+          "node": "N2",
+          "values": [
+            20000.0,
+            0.0,
+            0.0
+          ]
+        }
+      ]
+    },
+    {
+      "name": "GRAVITY",
+      "loads": [
+        {
+          "node": "N2",
+          "values": [
+            0.0,
+            -5000.0,
+            0.0
+          ]
+        }
+      ]
+    }
+  ],
+  "sequence_cases": [
+    {
+      "name": "Gravity then reversed wind",
+      "stages": [
+        {
+          "case_name": "GRAVITY",
+          "load_scale": 1.0
+        },
+        {
+          "case_name": "WIND",
+          "load_scale": -1.0
+        }
+      ]
+    }
+  ],
+  "mass_sources": [
+    {
+      "name": "Explicit tip mass",
+      "masses": [
+        {
+          "node": "N2",
+          "values": [
+            1000.0,
+            1000.0,
+            0.0
+          ]
+        }
+      ]
+    }
+  ],
+  "modal_cases": [
+    {
+      "name": "Modes",
+      "mass_source": "Explicit tip mass",
+      "num_modes": 1
+    }
+  ],
+  "response_spectrum_cases": [
+    {
+      "name": "RSX",
+      "modal_case": "Modes",
+      "excitation_dof": 1,
+      "periods": [
+        0.0,
+        10.0
+      ],
+      "accelerations": [
+        2.0,
+        2.0
+      ]
+    }
+  ]
+}
