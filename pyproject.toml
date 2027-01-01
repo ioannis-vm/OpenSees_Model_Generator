@@ -124,4 +124,5 @@ quote-style = "single"
 
 [tool.codespell]
 ignore-words = ["ignore_words.txt"]
-skip = ["*.html", "./htmlcov/*", "./docs/build/*"]
+# npm integrity hashes are generated, not words; check all frontend source.
+skip = ["*.html", "./htmlcov/*", "./docs/build/*", "./app/package-lock.json"]

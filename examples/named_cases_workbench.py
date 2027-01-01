@@ -32,7 +32,10 @@ def run_example(output: Path) -> Path:
 
     registry = AnalysisRegistry(frame.load_cases)
     results = registry.run_static_batch(
-        {'DEAD': StaticCaseOptions(num_steps=1), 'WIND': StaticCaseOptions(num_steps=4)},
+        {
+            'DEAD': StaticCaseOptions(num_steps=1),
+            'WIND': StaticCaseOptions(num_steps=4),
+        },
         results_directory=output.parent / 'analyses',
         unit_system=frame.units,
     )
