@@ -228,6 +228,7 @@ class FiberSection(Section):
 
     def __post_init__(self) -> None:
         """Post-initialization."""
+        super().__post_init__()
         for part in self.section_parts:
             self.section_parts[part].parent_section = self
 

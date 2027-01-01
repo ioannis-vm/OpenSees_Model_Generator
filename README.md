@@ -3,8 +3,17 @@
 ![Zenodo](https://zenodo.org/badge/DOI/10.5281/zenodo.7536062.svg)
 
 This Python package aims to help users define, analyze, and post-process 3D models using OpenSees.
-The project has recently undergone a massive re-write, which led to the documentation and unit tests being taken offline.
-We intend to reinstate them soon.
+The 1.x rewrite is a work in progress. The [workbench foundation](docs/workbench-foundation.md) describes the engineering workflow, native element adapters, named analysis cases, result schemas, verification and user-interface direction.
+
+Try the named cantilever and solid-element examples:
+
+```sh
+python -m pip install -e . openseespy
+python -m examples.named_cases_workbench cantilever.html
+python -m osmg.workbench.demo brick.html
+```
+
+Open the HTML files in a modern browser to inspect the solved models. The workbench examples are verification cases, not a substitute for engineering review.
 
 ### External resources
 

@@ -6,7 +6,6 @@ import logging
 import platform
 import socket
 import sys
-import tempfile
 from dataclasses import dataclass, field
 from itertools import pairwise, product
 from pathlib import Path
@@ -35,11 +34,15 @@ from osmg.model_objects.element import (
     BeamColumnElement,
     DispBeamColumn,
     ElasticBeamColumn,
+    GenericElement,
     LeadRubberX,
+    NativeDependency,
     TripleFrictionPendulum,
     TwoNodeLink,
     ZeroLength,
 )
+from osmg.model_objects.section import ElasticSection
+from osmg.model_objects.uniaxial_material import Elastic
 
 try:
     import opensees.openseespy as ops
@@ -51,6 +54,11 @@ if TYPE_CHECKING:
     from osmg.analysis.load_case import LoadCaseRegistry
     from osmg.analysis.recorders import Recorder
     from osmg.analysis.supports import ElasticSupport, FixedSupport
+    from osmg.analysis.workflow import (
+        NodeResultRequest,
+        StaticAnalysisResults,
+        StaticCaseOptions,
+    )
     from osmg.core.osmg_collections import ComponentAssembly
     from osmg.model_objects.friction_model import FrictionModel
     from osmg.model_objects.uniaxial_material import UniaxialMaterial
@@ -91,6 +99,7 @@ class Analysis:
     recorders: dict[str, Recorder] = field(default_factory=dict)
     _defined_materials: list[int] = field(default_factory=list)
     _defined_friction_models: list[int] = field(default_factory=list)
+    _native_uniaxial_tags: set[int] = field(default_factory=set, init=False)
     _basic_force_cache: dict = field(default_factory=dict, init=False)
     _time_series_tags: list = field(default_factory=list)
     _yielded_elements: list = field(default_factory=list)
@@ -162,6 +171,10 @@ class Analysis:
     def opensees_instantiate(self) -> None:
         """Instantiate the model in OpenSees."""
         ops.wipe()
+        self._defined_materials.clear()
+        self._defined_friction_models.clear()
+        self._native_uniaxial_tags.clear()
+        self._time_series_tags.clear()
         ops.model(
             'basic',
             '-ndm',
@@ -195,13 +208,19 @@ class Analysis:
             ops.node(uid, *node.coordinates)
 
     def opensees_define_elements(self) -> None:  # noqa: C901
-        """Define elements."""
+        """Define elements.
+
+        Raises:
+            TypeError: If an unsupported element type is present.
+        """
         elastic_beamcolumn_elements: list[ElasticBeamColumn] = []
+        disp_beamcolumn_elements: list[DispBeamColumn] = []
         bar_elements: list[Bar] = []
         two_node_link_elements: list[TwoNodeLink] = []
         zerolength_elements: list[ZeroLength] = []
         lead_rubber_x_elements: list[LeadRubberX] = []
         triple_friction_pendulum_elements: list[TripleFrictionPendulum] = []
+        generic_elements: list[GenericElement] = []
         unsupported_element_types: list[str] = []
 
         # Note: Materials are defined on an as-needed basis.  We keep
@@ -218,6 +237,8 @@ class Analysis:
             for element in elements.values():
                 if isinstance(element, ElasticBeamColumn):
                     elastic_beamcolumn_elements.append(element)
+                elif isinstance(element, DispBeamColumn):
+                    disp_beamcolumn_elements.append(element)
                 elif isinstance(element, Bar):
                     bar_elements.append(element)
                 elif isinstance(element, TwoNodeLink):
@@ -228,15 +249,17 @@ class Analysis:
                     lead_rubber_x_elements.append(element)
                 elif isinstance(element, TripleFrictionPendulum):
                     triple_friction_pendulum_elements.append(element)
+                elif isinstance(element, GenericElement):
+                    generic_elements.append(element)
                 else:
                     unsupported_element_types.append(element.__class__.__name__)
 
         if unsupported_element_types:
-            print(
-                f'WARNING: Unsupported element types found: {set(unsupported_element_types)}'
-            )
+            msg = f'Unsupported element types: {sorted(set(unsupported_element_types))}'
+            raise TypeError(msg)
 
         self.opensees_define_elastic_beamcolumn_elements(elastic_beamcolumn_elements)
+        self.opensees_define_disp_beamcolumn_elements(disp_beamcolumn_elements)
         self.opensees_define_bar_elements(bar_elements)
         self.opensees_define_two_node_link_elements(two_node_link_elements)
         self.opensees_define_zerolength_elements(zerolength_elements)
@@ -245,9 +268,56 @@ class Analysis:
             triple_friction_pendulum_elements
         )
 
+        self.opensees_define_generic_elements(generic_elements)
+
         # clear defined materials
         self._defined_materials = []
         self._defined_friction_models = []
+
+    def opensees_define_generic_elements(
+        self, elements: list[GenericElement]
+    ) -> None:
+        """Define native dependencies once, then elements with explicit error context.
+
+        Raises:
+            ValueError: If connectivity, definitions or native construction fail.
+        """
+        nodes = self.model.get_all_nodes(self.settings.ignore_by_tag)
+        dependencies: dict[tuple[str, int], NativeDependency] = {}
+        active = [e for e in elements if not e.visibility.skip_opensees_definition]
+        for element in active:
+            element.validate_domain(
+                NDM[self.model.dimensionality], NDF[self.model.dimensionality]
+            )
+            if any(nodes.get(node.uid) is not node for node in element.nodes):
+                msg = f'{element.native_name} element {element.uid} has an unregistered node.'
+                raise ValueError(msg)
+            for dependency in element.dependencies:
+                key = (dependency.command, dependency.tag)
+                if key in dependencies and dependencies[key] != dependency:
+                    msg = f'Conflicting native dependency definitions for {key}.'
+                    raise ValueError(msg)
+                dependencies[key] = dependency
+
+        # Domain definitions are emitted in declared encounter order. Repeated
+        # identical dependencies are intentionally shared by connected elements.
+        for dependency in dependencies.values():
+            try:
+                getattr(ops, dependency.command)(*dependency.ops_args())
+                if dependency.command == 'uniaxialMaterial':
+                    self._native_uniaxial_tags.add(dependency.tag)
+            except Exception as exc:
+                msg = (
+                    f'Failed defining {dependency.command} '
+                    f'{dependency.native_name} tag {dependency.tag}.'
+                )
+                raise ValueError(msg) from exc
+        for element in active:
+            try:
+                ops.element(*element.ops_args())
+            except Exception as exc:
+                msg = f'Failed defining {element.native_name} element {element.uid}.'
+                raise ValueError(msg) from exc
 
     def opensees_define_lead_rubber_x_elements(
         self, elements: list[LeadRubberX]
@@ -311,7 +381,7 @@ class Analysis:
         """
         for element in elements:
             if element.visibility.skip_opensees_definition:
-                return
+                continue
             ops.geomTransf(*element.geomtransf.ops_args())
             if self.model.dimensionality == '2D Frame':
                 ops.element(*element.ops_args_2d())
@@ -320,6 +390,68 @@ class Analysis:
             else:
                 msg = f'Invalid model dimensionality: `{self.model.dimensionality}`.'
                 raise TypeError(msg)
+
+    def opensees_define_disp_beamcolumn_elements(  # noqa: C901
+        self, elements: list[DispBeamColumn]
+    ) -> None:
+        """Define displacement-based elements with supported elastic sections.
+
+        Raises:
+            ValueError: Unsupported domain or conflicting integration/section.
+            NotImplementedError: Fiber/nonlinear typed sections are not implemented.
+        """
+        if not elements:
+            return
+        if self.model.dimensionality not in {'2D Frame', '3D Frame'}:
+            msg = 'DispBeamColumn requires a 2D or 3D frame model.'
+            raise ValueError(msg)
+        defined_sections: dict[int, ElasticSection] = {}
+        defined_integrations: set[int] = set()
+        defined_transforms: set[int] = set()
+        for element in elements:
+            if element.visibility.skip_opensees_definition:
+                continue
+            section = element.section
+            if not isinstance(section, ElasticSection):
+                msg = 'DispBeamColumn currently supports ElasticSection only; use GenericElement for native nonlinear sections.'
+                raise NotImplementedError(msg)
+            if element.integration.parent_section is not section:
+                msg = 'Beam integration section must match DispBeamColumn.section.'
+                raise ValueError(msg)
+            if (
+                section.uid in defined_sections
+                and defined_sections[section.uid] is not section
+            ):
+                msg = f'Conflicting frame sections for tag {section.uid}.'
+                raise ValueError(msg)
+            if section.uid not in defined_sections:
+                if self.model.dimensionality == '2D Frame':
+                    ops.section(
+                        'Elastic',
+                        section.uid,
+                        section.e_mod,
+                        section.area,
+                        section.i_x,
+                    )
+                else:
+                    ops.section(
+                        'Elastic',
+                        section.uid,
+                        section.e_mod,
+                        section.area,
+                        section.i_x,
+                        section.i_y,
+                        section.g_mod,
+                        section.j_mod,
+                    )
+                defined_sections[section.uid] = section
+            if element.geomtransf.uid not in defined_transforms:
+                ops.geomTransf(*element.geomtransf.ops_args())
+                defined_transforms.add(element.geomtransf.uid)
+            if element.integration.uid not in defined_integrations:
+                ops.beamIntegration(*element.integration.ops_args())
+                defined_integrations.add(element.integration.uid)
+            ops.element(*element.ops_args())
 
     def opensees_define_bar_elements(self, elements: list[Bar]) -> None:
         """Define bar elements."""
@@ -376,9 +508,14 @@ class Analysis:
             for value in support:
                 # define material if needed.
                 if value not in elastic_materials:
-                    material_uid = next(self.model.uid_generator.MATERIAL)
+                    material = Elastic(self.model.uid_generator, 'support', value)
+                    while material.uid in self._native_uniaxial_tags:
+                        material = Elastic(
+                            self.model.uid_generator, 'support', value
+                        )
+                    material_uid = material.uid
                     elastic_materials[value] = material_uid
-                    ops.uniaxialMaterial('Elastic', material_uid, value)
+                    ops.uniaxialMaterial(*material.ops_args())
                 else:
                     material_uid = elastic_materials[value]
                 material_uids_for_this_support.append(material_uid)
@@ -518,7 +655,7 @@ class Analysis:
             uid_generator=self.model.uid_generator,
             file_name='node_displacements',
             recorder_type='Node',
-            nodes=tuple(self.model.get_all_nodes().keys()),
+            nodes=tuple(self.model.get_all_nodes(self.settings.ignore_by_tag)),
             dofs=tuple(v + 1 for v in range(ndf)),
             response_type='disp',
             number_of_significant_digits=6,
@@ -529,7 +666,7 @@ class Analysis:
             uid_generator=self.model.uid_generator,
             file_name='node_reactions',
             recorder_type='Node',
-            nodes=tuple(self.model.get_all_nodes().keys()),
+            nodes=tuple(self.model.get_all_nodes(self.settings.ignore_by_tag)),
             dofs=tuple(v + 1 for v in range(ndf)),
             response_type='reaction',
             number_of_significant_digits=6,
@@ -557,6 +694,10 @@ class Analysis:
                         continue
                     applicable_elements.append(element.uid)
 
+        if not applicable_elements:
+            self.recorders.pop('default_basic_force', None)
+            return
+
         element_force_recorder = ElementRecorder(
             uid_generator=self.model.uid_generator,
             file_name='basic_forces',
@@ -569,13 +710,33 @@ class Analysis:
         self.recorders['default_basic_force'] = element_force_recorder
 
     def opensees_define_recorders(self) -> None:
-        """Define recorders in OpenSees."""
+        """Define recorders in OpenSees.
+
+        Raises:
+            ValueError: If a native recorder response does not match its schema.
+        """
         assert self.settings.result_directory is not None
         for recorder in self.recorders.values():
             # Update file name to include the base directory
             recorder.file_name = str(
                 (Path(self.settings.result_directory) / recorder.file_name).resolve()
             )
+            if (
+                isinstance(recorder, ElementRecorder)
+                and recorder.response_components
+            ):
+                for uid, labels in recorder.response_components.items():
+                    native_response = ops.eleResponse(
+                        uid, *recorder.element_arguments
+                    )
+                    if native_response is None or len(native_response) != len(
+                        labels
+                    ):
+                        msg = (
+                            f'Element {uid} response {recorder.element_arguments!r} '
+                            f'does not match its {len(labels)} schema labels.'
+                        )
+                        raise ValueError(msg)
             ops.recorder(*recorder.ops_args())
 
     def opensees_mck(self) -> None:
@@ -948,42 +1109,71 @@ class Analysis:
     def run_static(
         self, load_case: StaticLoadCase, num_steps: int = 1, *, wipe: bool = True
     ) -> None:
-        """Run a static analysis."""
+        """Run a static analysis and check that all load steps converge.
+
+        A failed analysis always releases the OpenSees domain. On success,
+        `wipe=False` preserves the domain for further analysis.
+
+        Raises:
+          ValueError: If the number of load steps is not a positive integer.
+          RuntimeError: If OpenSees fails to converge.
+        """
+        if (
+            isinstance(num_steps, bool)
+            or not isinstance(num_steps, int)
+            or num_steps < 1
+        ):
+            msg = 'The number of static load steps must be a positive integer.'
+            raise ValueError(msg)
         self.initialize_logger()
-        self.log('Running a static analysis.')
-        self.log('Defining model in OpenSees.')
-        self.opensees_define_model()
-        self.opensees_define_recorders()
-        self.opensees_define_node_restraints(
-            load_case.fixed_supports, load_case.elastic_supports
-        )
-        self.opensees_define_node_constraints(load_case.rigid_diaphragm)
-        self.log('Defining loads in OpenSees.')
-        self.opensees_define_loads(
-            load_case.load_registry.nodal_loads,
-            load_case.load_registry.component_udl,
-        )
-        self.log('Setting up analysis.')
-        self.log(f'Setting system solver to {self.settings.system}')
-        ops.system(self.settings.system)
-        self.log(f'Setting numberer to {self.settings.numberer}')
-        ops.numberer(self.settings.numberer)
-        self.log(f'Setting constraints to {self.settings.constraints}')
-        ops.constraints(*self.settings.constraints)
-        self.log("Setting test to ('EnergyIncr', 1.0e-8, 20, 3)")
-        ops.test('EnergyIncr', 1.0e-8, 20, 3)
-        self.log('Setting algorithm to KrylovNewton')
-        ops.algorithm('KrylovNewton')
-        self.log(f'Setting integrator to LoadControl with {num_steps} steps')
-        ops.integrator('LoadControl', 1.00 / num_steps)
-        self.log('Setting analysis to Static')
-        ops.analysis('Static')
-        self.log('Analyzing.')
-        out = ops.analyze(num_steps)
-        assert out == 0, 'Analysis failed.'
-        if wipe:
-            ops.wipe()
-        self.log('Analysis finished.')
+        completed = False
+        try:
+            self.log('Running a static analysis.')
+            self.log('Defining model in OpenSees.')
+            # Reset state tied to the previous OpenSees domain.
+            self._defined_materials.clear()
+            self._defined_friction_models.clear()
+            self._time_series_tags.clear()
+            self._basic_force_cache.clear()
+            for recorder in self.recorders.values():
+                recorder.clear_data()
+            self.opensees_define_model()
+            self.opensees_define_recorders()
+            self.opensees_define_node_restraints(
+                load_case.fixed_supports, load_case.elastic_supports
+            )
+            self.opensees_define_node_constraints(load_case.rigid_diaphragm)
+            self.log('Defining loads in OpenSees.')
+            self.opensees_define_loads(
+                load_case.load_registry.nodal_loads,
+                load_case.load_registry.component_udl,
+            )
+            self.log('Setting up analysis.')
+            self.log(f'Setting system solver to {self.settings.system}')
+            ops.system(self.settings.system)
+            self.log(f'Setting numberer to {self.settings.numberer}')
+            ops.numberer(self.settings.numberer)
+            self.log(f'Setting constraints to {self.settings.constraints}')
+            ops.constraints(*self.settings.constraints)
+            self.log("Setting test to ('EnergyIncr', 1.0e-8, 20, 3)")
+            ops.test('EnergyIncr', 1.0e-8, 20, 3)
+            self.log('Setting algorithm to KrylovNewton')
+            ops.algorithm('KrylovNewton')
+            self.log(f'Setting integrator to LoadControl with {num_steps} steps')
+            ops.integrator('LoadControl', 1.00 / num_steps)
+            self.log('Setting analysis to Static')
+            ops.analysis('Static')
+            self.log('Analyzing.')
+            out = ops.analyze(num_steps)
+            if out != 0:
+                msg = f'Static analysis failed (OpenSees return code {out}).'
+                self.log(msg, level='error')
+                raise RuntimeError(msg)
+            self.log('Analysis finished.')
+            completed = True
+        finally:
+            if wipe or not completed:
+                ops.wipe()
 
     def run_pushover(  # noqa: C901
         self,
@@ -1722,19 +1912,21 @@ class ModalAnalysis(Analysis):
                 # ensures the recorder's buffer will have been flushed.
                 ops.wipe()
 
-                basic_force_data[mode] = self.recorders[
-                    'default_basic_force'
-                ].get_data()
-                basic_force_data[mode].index.name = 'mode'
-                basic_force_data[mode].index = [mode]
+                if 'default_basic_force' in self.recorders:
+                    basic_force_data[mode] = self.recorders[
+                        'default_basic_force'
+                    ].get_data()
+                    basic_force_data[mode].index.name = 'mode'
+                    basic_force_data[mode].index = [mode]
 
                 progress_bar.update(1)
 
             progress_bar.close()
             self.log('Obtained basic forces for each mode.')
-            self.recorders['default_basic_force'].set_data(
-                pd.concat(basic_force_data.values(), axis=0)
-            )
+            if basic_force_data:
+                self.recorders['default_basic_force'].set_data(
+                    pd.concat(basic_force_data.values(), axis=0)
+                )
             self.recorders['default_node'].set_data(eigenvectors)
 
         self.log('Analysis finished.')
@@ -1742,95 +1934,130 @@ class ModalAnalysis(Analysis):
         self._is_executed = True
 
 
+def _validate_result_axes(data: pd.DataFrame) -> None:
+    """
+    Reject duplicate labels, which cannot safely identify a response.
+
+    Raises:
+        ValueError: If a row or column label is duplicated.
+    """
+    if not data.index.is_unique or not data.columns.is_unique:
+        msg = 'Result row and column labels must be unique.'
+        raise ValueError(msg)
+
+
+def _align_result_axis(reference: pd.Index, other: pd.Index, axis_name: str) -> None:
+    """
+    Require matching labeled axes without requiring matching order.
+
+    Raises:
+        ValueError: If labels or index-level names differ.
+    """
+    if (
+        reference.nlevels != other.nlevels
+        or list(reference.names) != list(other.names)
+        or len(reference) != len(other)
+        or not reference.isin(other).all()
+    ):
+        msg = f'Cannot align DataFrames with different {axis_name}.'
+        raise ValueError(msg)
+
+
+def _minmax_columns(columns: pd.Index) -> pd.MultiIndex:
+    """Build adjacent max/min columns for the actual response labels."""
+    prefix = (
+        list(columns)
+        if isinstance(columns, pd.MultiIndex)
+        else [(column,) for column in columns]
+    )
+    return pd.MultiIndex.from_tuples(
+        [(*column, bound) for column in prefix for bound in ('max', 'min')],
+        names=[*columns.names, 'min/max'],
+    )
+
+
 def ensure_minmax_level_exists_or_add(data: pd.DataFrame) -> pd.DataFrame:
     """
-    Add a 'min/max' column level if it doesn't exist.
+    Convert responses to an envelope with a final 'min/max' level.
 
-    Assigns everything to 'max', and duplicates columns for 'min'.
+    Each response has adjacent max and min columns. An ordinary response
+    has identical bounds. Existing envelopes must provide both bounds
+    for each response and may have their columns in any order.
 
-    Args:
-        data: Input DataFrame with MultiIndex columns.
-
-    Returns:
-        Updated DataFrame with 'min/max' as the outermost column
-        level.
+    Raises:
+        ValueError: If response labels are ambiguous or bounds are invalid.
     """
+    _validate_result_axes(data)
     columns = data.columns
-
     if 'min/max' not in columns.names:
-        new_columns = pd.MultiIndex.from_tuples(
-            [(*col, minmax) for col in columns for minmax in ('max', 'min')],
-            names=[*list(columns.names), 'min/max'],
-        )
-        # Repeat the data for 'max' and 'min'
-        repeated_data = pd.concat([data, data], axis=1)
-        repeated_data.columns = new_columns
+        repeated_data = data.iloc[:, np.repeat(np.arange(len(columns)), 2)].copy()
+        repeated_data.columns = _minmax_columns(columns)
         return repeated_data
 
-    return data
+    if columns.nlevels == 1 or list(columns.names).count('min/max') != 1:
+        msg = 'An envelope must have exactly one min/max level and response labels.'
+        raise ValueError(msg)
+    bounds = columns.get_level_values('min/max')
+    if set(bounds) != {'max', 'min'}:
+        msg = 'An envelope must contain max and min bounds for every response.'
+        raise ValueError(msg)
+
+    maximum = data.xs('max', level='min/max', axis=1)
+    minimum = data.xs('min', level='min/max', axis=1)
+    _align_result_axis(maximum.columns, minimum.columns, 'columns')
+    minimum = minimum.reindex(columns=maximum.columns)
+    if minimum.gt(maximum).to_numpy().any():
+        msg = 'An envelope contains a minimum greater than its maximum.'
+        raise ValueError(msg)
+    # Normalize to the canonical inner bound level, retaining the order of
+    # the actual responses (not the Cartesian product of index levels).
+    desired_columns = _minmax_columns(maximum.columns)
+    if columns.names[-1] != 'min/max':
+        bound_level = list(columns.names).index('min/max')
+        order = [i for i in range(columns.nlevels) if i != bound_level]
+        data = data.reorder_levels([*order, bound_level], axis=1)
+    return data.reindex(columns=desired_columns)
 
 
 def combine_single(
     df1: pd.DataFrame, df2: pd.DataFrame, action: Literal['add', 'envelope']
 ) -> pd.DataFrame:
     """
-    Combine two DataFrames based on the specified action.
+    Combine matching responses by addition or by their extreme values.
 
-    Args:
-        df1: First DataFrame.
-        df2: Second DataFrame.
-        action: Action to perform:
-            - 'add': Element-wise addition of the DataFrames. Missing values are treated as 0.
-            - 'envelope': Take the largest of the maxes and the
-              smallest of the mins.
+    Rows and columns are aligned by label, preserving the first input's
+    order. Missing response or step labels and duplicate labels are errors:
+    an absent result must not be interpreted as zero. Existing NaNs
+    propagate instead of being replaced by a physical response of zero.
 
-    Returns:
-        Combined DataFrame based on the action.
+    The envelope action accepts ordinary results, existing envelopes,
+    or a mixture of both. Addition requires matching response schemas.
 
     Raises:
-      ValueError: If an unknown action is specified.
+        ValueError: If the action, response labels or bounds are invalid.
     """
-    # Reindex to ensure alignment and fill missing data with 0
-    df1_aligned = df1.reindex(columns=df2.columns.union(df1.columns), fill_value=0)
-    df2_aligned = df2.reindex(columns=df2.columns.union(df1.columns), fill_value=0)
-
-    if action == 'add':
-        combined = df1_aligned + df2_aligned
-    elif action == 'envelope':
-        df1 = ensure_minmax_level_exists_or_add(df1)
-        df2 = ensure_minmax_level_exists_or_add(df2)
-        if not np.all(
-            df1.columns.names == df2.columns.names
-        ) or not df1.columns.equals(df2.columns):
-            msg = 'Cannot align DataFrames with different columns'
-            raise ValueError(msg)
-        max_df = pd.DataFrame(
-            np.maximum(
-                df1.xs('max', level='min/max', axis=1),
-                df2.xs('max', level='min/max', axis=1),
-            ),
-            index=df1.index,
-            columns=df1.xs('max', level='min/max', axis=1).columns,
-        )
-        min_df = pd.DataFrame(
-            np.minimum(
-                df1.xs('min', level='min/max', axis=1),
-                df2.xs('min', level='min/max', axis=1),
-            ),
-            index=df1.index,
-            columns=df1.xs('min', level='min/max', axis=1).columns,
-        )
-        combined = pd.concat([max_df, min_df], axis=1)
-        combined.columns = pd.MultiIndex.from_product(
-            [max_df.columns.levels[0], max_df.columns.levels[1], ['max', 'min']],
-            names=[*max_df.columns.names, 'min/max'],
-        )
-
-    else:
+    if action not in {'add', 'envelope'}:
         msg = 'Action must be one of `add` or `envelope`.'
         raise ValueError(msg)
 
-    return combined
+    _validate_result_axes(df1)
+    _validate_result_axes(df2)
+    _align_result_axis(df1.index, df2.index, 'rows')
+    if action == 'envelope':
+        df1 = ensure_minmax_level_exists_or_add(df1)
+        df2 = ensure_minmax_level_exists_or_add(df2)
+
+    _align_result_axis(df1.columns, df2.columns, 'columns')
+    df2 = df2.reindex(index=df1.index, columns=df1.columns)
+    if action == 'add':
+        return df1 + df2
+
+    # Columns now have adjacent max/min pairs. Compare corresponding
+    # labeled bounds and reconstruct them in the same interleaved order.
+    maximum = np.maximum(df1.iloc[:, 0::2].to_numpy(), df2.iloc[:, 0::2].to_numpy())
+    minimum = np.minimum(df1.iloc[:, 1::2].to_numpy(), df2.iloc[:, 1::2].to_numpy())
+    values = np.stack((maximum, minimum), axis=-1).reshape(df1.shape)
+    return pd.DataFrame(values, index=df1.index, columns=df1.columns)
 
 
 def combine(
@@ -1870,42 +2097,50 @@ class AnalysisRegistry:
     """Analysis registry."""
 
     load_case_registry: LoadCaseRegistry
-    analysis_objects: dict[Analysis] = field(default_factory=dict)
+    analysis_objects: dict[str, Analysis] = field(default_factory=dict)
 
-    def run_static_batch(self) -> None:
-        """Run a batch of static analyses."""
-        # Determine the base directory for results
-        base_dir = (
-            Path(self.load_case_registry.result_setup.directory)
-            if self.load_case_registry.result_setup.directory
-            else Path(tempfile.mkdtemp())
-        )
-        base_dir.mkdir(parents=True, exist_ok=True)
-        self.load_case_registry.result_setup.directory = str(base_dir.resolve())
+    def run_static_batch(
+        self,
+        cases: dict[str, StaticCaseOptions] | None = None,
+        *,
+        results_directory: str | Path | None = None,
+        node_results: tuple[NodeResultRequest, ...] = (),
+        unit_system: str | None = None,
+        continue_on_failure: bool = False,
+    ) -> StaticAnalysisResults:
+        """Run named static load cases and return their result set.
 
-        cases_dict = self.load_case_registry.get_load_cases()
-        num_cases = len(cases_dict)
-        progress_bar = tqdm(
-            total=num_cases,
-            ncols=80,
-            desc='Processing cases',
-            unit='case',
-            leave=False,
+        By default, all registered static cases are selected, not modal or
+        seismic cases. Successful analyses are retained in `analysis_objects`.
+        Each case uses its own fresh OpenSees domain and results directory.
+
+        Raises:
+          StaticBatchError: If a case fails and continue_on_failure is False.
+        """
+        from osmg.analysis.workflow import (  # noqa: PLC0415
+            StaticBatchError,
+            run_static_cases,
         )
-        for load_case_name, load_case in cases_dict.items():
-            case_type = load_case.get_load_case_type()
-            progress_bar.set_description(f'Processing {case_type}: {load_case_name}')
-            # Create a subdirectory for each load case
-            case_dir = base_dir / f'{case_type}_{load_case_name}'
-            case_dir.mkdir(parents=True, exist_ok=True)
-            analysis = Analysis(
-                self.load_case_registry.model,
-                AnalysisSettings(num_steps=1, result_directory=str(case_dir)),
+
+        try:
+            results = run_static_cases(
+                self.load_case_registry,
+                cases,
+                results_directory=results_directory,
+                node_results=node_results,
+                unit_system=unit_system,
+                continue_on_failure=continue_on_failure,
             )
-            analysis.run_static(self.load_case)
-            self.analysis_objects[load_case_name] = analysis
-            progress_bar.update(1)
-        progress_bar.close()
+        except StaticBatchError as exc:
+            self._store_static_results(exc.results)
+            raise
+        self._store_static_results(results)
+        return results
+
+    def _store_static_results(self, results: StaticAnalysisResults) -> None:
+        for name in results.requested_cases:
+            self.analysis_objects.pop(name, None)
+        self.analysis_objects.update(results.analyses)
 
     def get_combined_results(
         self, recorder_name: str, combination: dict[str, float]

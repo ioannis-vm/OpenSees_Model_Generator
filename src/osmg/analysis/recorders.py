@@ -189,6 +189,33 @@ class ElementRecorder(Recorder):
     number_of_significant_digits: int | None
     output_time: bool
     delta_t: float | None = field(default=None)
+    # One ordered set of native response labels per element tag. The
+    # widths may differ. If omitted, preserve the legacy beam-end layout.
+    response_components: dict[int, tuple[str, ...]] | None = None
+
+    def __post_init__(self) -> None:
+        """Validate any explicit response schema and initialize the cache.
+
+        Raises:
+            ValueError: Schema and recorder element IDs or labels are inconsistent.
+        """
+        super().__post_init__()
+        if self.response_components is not None:
+            if (
+                not self.elements
+                or len(set(self.elements)) != len(self.elements)
+                or set(self.elements) != set(self.response_components)
+            ):
+                msg = 'Response schema must describe every recorded element exactly once.'
+                raise ValueError(msg)
+            for labels in self.response_components.values():
+                if (
+                    not labels
+                    or not all(isinstance(label, str) and label for label in labels)
+                    or len(set(labels)) != len(labels)
+                ):
+                    msg = 'Each element response must have unique, nonempty labels.'
+                    raise ValueError(msg)
 
     def ops_args(self) -> list[object]:
         """
@@ -218,11 +245,10 @@ class ElementRecorder(Recorder):
         return output
 
     def get_data(self, *, update_index: bool = True) -> pd.DataFrame:
-        """
-        Retrieve the data.
+        """Retrieve the raw data, or apply the specified response column schema.
 
-        Returns:
-          The data.
+        Raises:
+            ValueError: If the response width does not match the requested schema.
         """
         if self.recorder_type == 'EnvelopeElement':
             raise NotImplementedError
@@ -237,19 +263,41 @@ class ElementRecorder(Recorder):
                 engine='pyarrow',
             )
             data = data.astype(float)
-            if update_index:
-                # get number of dofs
-                num_dof = int(data.shape[1] / len(self.elements) / 2.0)
-                # construct header
-                header_data = [
-                    (element, station, dof)
-                    for element in self.elements
-                    for station in (0.00, 1.00)
-                    for dof in range(1, num_dof + 1)
-                ]
-                data.columns = pd.MultiIndex.from_tuples(
-                    header_data, names=('element', 'station', 'dof')
-                )
-                data.index.name = 'time' if self.output_time else None
+            data.index.name = 'time' if self.output_time else None
             self._data = data
-        return self._data
+        # Cache the raw samples; choosing a view must not change later reads.
+        data = self._data.copy()
+        if not update_index:
+            data.columns = pd.RangeIndex(data.shape[1])
+            return data
+        if isinstance(data.columns, pd.MultiIndex):
+            # set_data() is also used to install already-indexed modal results.
+            return data
+        if self.response_components is not None:
+            headers = [
+                (element, label)
+                for element in self.elements
+                for label in self.response_components[element]
+            ]
+            names = ('element', 'response')
+        else:
+            # Legacy two-station beam response.
+            if not self.elements or data.shape[1] % (2 * len(self.elements)):
+                msg = 'Non-beam response requires explicit response_components.'
+                raise ValueError(msg)
+            num_dof = data.shape[1] // (2 * len(self.elements))
+            headers = [
+                (element, station, dof)
+                for element in self.elements
+                for station in (0.00, 1.00)
+                for dof in range(1, num_dof + 1)
+            ]
+            names = ('element', 'station', 'dof')
+        if len(headers) != data.shape[1]:
+            msg = (
+                f'Recorder schema expects {len(headers)} response columns; '
+                f'file contains {data.shape[1]}.'
+            )
+            raise ValueError(msg)
+        data.columns = pd.MultiIndex.from_tuples(headers, names=names)
+        return data

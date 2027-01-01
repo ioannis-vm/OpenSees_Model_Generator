@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import isfinite
+from numbers import Integral, Real
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -41,6 +43,188 @@ class Element(UIDObject):
         """Post-initialization."""
         self.visibility = ElementVisibility()
         super().__post_init__()
+
+
+NativeArgument = int | float | str
+_NATIVE_COMMANDS = {
+    'nDMaterial',
+    'uniaxialMaterial',
+    'section',
+    'geomTransf',
+    'frictionModel',
+    'beamIntegration',
+}
+
+
+def _validate_native_name(name: str) -> None:
+    if not isinstance(name, str) or not name.isidentifier():
+        msg = f'Invalid OpenSees type name: {name!r}'
+        raise ValueError(msg)
+
+
+def _validated_native_arguments(
+    arguments: tuple[NativeArgument, ...],
+) -> tuple[NativeArgument, ...]:
+    result = []
+    for argument in arguments:
+        if isinstance(argument, str):
+            result.append(argument)
+        elif isinstance(argument, Integral) and not isinstance(argument, bool):
+            result.append(int(argument))
+        elif (
+            isinstance(argument, Real)
+            and not isinstance(argument, bool)
+            and isfinite(argument)
+        ):
+            result.append(float(argument))
+        else:
+            msg = f'Unsupported OpenSees scalar argument: {argument!r}'
+            raise ValueError(msg)
+    return tuple(result)
+
+
+@dataclass(frozen=True)
+class NativeDependency:
+    """A declarative OpenSees domain definition, never an arbitrary callback.
+
+    Define dependencies in the order required by OpenSees. Tags are explicit
+    and must be unique within each command's OpenSees tag namespace.
+    """
+
+    command: Literal[
+        'nDMaterial',
+        'uniaxialMaterial',
+        'section',
+        'geomTransf',
+        'frictionModel',
+        'beamIntegration',
+    ]
+    native_name: str
+    tag: int
+    arguments: tuple[NativeArgument, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Validate the declarative command and its scalar data.
+
+        Raises:
+            ValueError: Invalid command, tag, name, or scalar arguments.
+        """
+        if self.command not in _NATIVE_COMMANDS:
+            msg = f'Unsupported native definition command: {self.command!r}'
+            raise ValueError(msg)
+        _validate_native_name(self.native_name)
+        if (
+            not isinstance(self.tag, Integral)
+            or isinstance(self.tag, bool)
+            or self.tag < 0
+        ):
+            msg = 'Native dependency tag must be a nonnegative integer.'
+            raise ValueError(msg)
+        object.__setattr__(self, 'tag', int(self.tag))
+        object.__setattr__(
+            self, 'arguments', _validated_native_arguments(self.arguments)
+        )
+
+    def ops_args(self) -> list[object]:
+        """Return arguments for the native domain command."""
+        return [self.native_name, self.tag, *self.arguments]
+
+
+@dataclass(repr=False)
+class GenericElement(Element):
+    """Native OpenSees element with explicit connectivity and scalar arguments.
+
+    The native constructor must accept (type, tag, *node_tags, *arguments).
+    Topology is optional for visualization and uses zero-based local node
+    indices, not global tags. Unknown multi-node topology is never guessed.
+    Optional required_ndm/required_ndf declare the element's domain needs;
+    the standard brick's requirements are checked automatically.
+    """
+
+    native_name: str
+    arguments: tuple[NativeArgument, ...] = ()
+    dependencies: tuple[NativeDependency, ...] = ()
+    render_edges: tuple[tuple[int, int], ...] = ()
+    render_faces: tuple[tuple[int, ...], ...] = ()
+    required_ndm: int | None = None
+    required_ndf: int | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the native element and local topology.
+
+        Raises:
+            ValueError: Invalid arguments, dependencies, topology, or domain.
+        """
+        _validate_native_name(self.native_name)
+        self.arguments = _validated_native_arguments(self.arguments)
+        self.dependencies = tuple(self.dependencies)
+        if not all(isinstance(dep, NativeDependency) for dep in self.dependencies):
+            msg = 'GenericElement dependencies must be NativeDependency instances.'
+            raise ValueError(msg)
+        if not self.nodes:
+            msg = 'GenericElement requires at least one connected node.'
+            raise ValueError(msg)
+        self.render_edges = tuple(tuple(edge) for edge in self.render_edges)
+        self.render_faces = tuple(tuple(face) for face in self.render_faces)
+        for topology, minimum, maximum in (
+            (self.render_edges, 2, 2),
+            (self.render_faces, 3, len(self.nodes)),
+        ):
+            for polygon in topology:
+                if (
+                    not minimum <= len(polygon) <= maximum
+                    or len(set(polygon)) != len(polygon)
+                    or any(
+                        not isinstance(i, Integral)
+                        or isinstance(i, bool)
+                        or not 0 <= i < len(self.nodes)
+                        for i in polygon
+                    )
+                ):
+                    msg = f'Invalid local node topology: {polygon!r}'
+                    raise ValueError(msg)
+        if self.native_name.lower() == 'stdbrick':
+            brick_node_count = 8
+            if (
+                len(self.nodes) != brick_node_count
+                or len({node.uid for node in self.nodes}) != brick_node_count
+            ):
+                msg = 'stdBrick requires eight distinct connected nodes.'
+                raise ValueError(msg)
+            if self.required_ndm not in {None, 3} or self.required_ndf not in {
+                None,
+                3,
+            }:
+                msg = 'stdBrick requires ndm=3 and ndf=3.'
+                raise ValueError(msg)
+            self.required_ndm = self.required_ndf = 3
+        super().__post_init__()
+
+    def validate_domain(self, ndm: int, ndf: int) -> None:
+        """Validate explicitly declared dimensionality before native construction.
+
+        Raises:
+            ValueError: If the domain does not match the requirements.
+        """
+        if self.required_ndm not in {None, ndm} or self.required_ndf not in {
+            None,
+            ndf,
+        }:
+            msg = (
+                f'{self.native_name} element {self.uid} requires '
+                f'ndm={self.required_ndm}, ndf={self.required_ndf}; '
+                f'model has ndm={ndm}, ndf={ndf}.'
+            )
+            raise ValueError(msg)
+
+    def ops_args(self) -> list[object]:
+        """Return the OpenSees element command arguments."""
+        return [
+            self.native_name,
+            self.uid,
+            *[node.uid for node in self.nodes],
+            *self.arguments,
+        ]
 
 
 @dataclass(repr=False)
@@ -320,7 +504,7 @@ class ModifiedStiffnessParameterConfig:
 class BeamColumnElement(Element):
     """Beamcolumn element."""
 
-    section: ElasticSection
+    section: ElasticSection | FiberSection
     geomtransf: GeomTransf
 
     def clear_length(self) -> float:

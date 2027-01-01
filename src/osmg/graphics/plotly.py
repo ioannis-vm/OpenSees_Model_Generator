@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import warnings
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -18,6 +19,7 @@ from osmg.geometry.transformations import (
     transformation_matrix,
 )
 from osmg.graphics.objects import positioned_arrow
+from osmg.graphics.scene import extract_scene, plotly_traces
 from osmg.model_objects.element import (
     Bar,
     BeamColumnElement,
@@ -88,35 +90,34 @@ class DeformationConfiguration(PlotConfiguration):
           ValueError: If the requested step does not exist.
           ValueError: If the model's `NDF` is unsupported.
         """
-        # Determine amplification factor
-        if self.amplification_factor is not None:
-            return
-        if self.data.shape[0] < self.step:
+        if not -self.data.shape[0] <= self.step < self.data.shape[0]:
             msg = (
                 f'The requested step ({self.step}) does not exist. '
                 f'The last step is ({self.data.shape[0] - 1})'
             )
             raise ValueError(msg)
-        case_2d = 3
-        case_3d = 6
-        max_deformation = {}
-        for i_dof in range(self.ndf):
-            max_deformation[i_dof] = (
-                self.data.iloc[self.step, i_dof :: self.ndf].abs().max()
-            )
-        if self.ndf == case_2d:
-            max_displacement = np.max((max_deformation[0], max_deformation[1]))
-            max_rotation = max_deformation[2]
-        elif self.ndf == case_3d:
-            max_displacement = np.max(
-                (max_deformation[0], max_deformation[1], max_deformation[2])
-            )
-            max_rotation = np.max(
-                (max_deformation[3], max_deformation[4], max_deformation[5])
-            )
-        else:
-            msg = 'Unsupported model NDF: {model.ndf}.'
+        if self.amplification_factor is not None:
+            return
+        if (self.ndm, self.ndf) not in {(2, 2), (2, 3), (3, 3), (3, 6)}:
+            msg = f'Unsupported model NDM/NDF: {self.ndm}/{self.ndf}.'
             raise ValueError(msg)
+        row = self.data.iloc[self.step]
+        if row.index.names[-1] == 'dof':
+            labels = row.index.get_level_values('dof')
+            translation = row[labels.isin(range(1, self.ndm + 1))]
+            rotation = row[labels.isin(range(self.ndm + 1, self.ndf + 1))]
+            if translation.empty:
+                msg = 'No translational displacement data available.'
+                raise ValueError(msg)
+            max_displacement = translation.abs().max()
+            max_rotation = rotation.abs().max() if not rotation.empty else 0.0
+        else:
+            # Historical positional data, e.g. some modal-result tables.
+            max_deformation = [
+                row.iloc[i_dof :: self.ndf].abs().max() for i_dof in range(self.ndf)
+            ]
+            max_displacement = max(max_deformation[: self.ndm])
+            max_rotation = max(max_deformation[self.ndm :], default=0.0)
         # 10% of reference length, or at most an approx. 30 degree rotation angle.
         if np.abs(max_displacement + max_rotation) < EPSILON:
             print('No deformations.')
@@ -227,7 +228,7 @@ class Figure3D:
         bar_elements: list[Bar] = []
         two_node_link_elements: list[TwoNodeLink] = []
         zerolength_elements: list[ZeroLength] = []
-        unknown_types: set[str] = set()
+        generic_elements: list[Element] = []
         for element in elements:
             if isinstance(element, ElasticBeamColumn):
                 elastic_beamcolumn_elements.append(element)
@@ -239,13 +240,8 @@ class Figure3D:
                 two_node_link_elements.append(element)
             elif isinstance(element, ZeroLength):
                 zerolength_elements.append(element)
-            elif element.__class__.__name__ not in unknown_types:
-                unknown_types = unknown_types.union({element.__class__.__name__})
-        if unknown_types:
-            print(
-                f'WARNING: Skipped the following unknown element types: {unknown_types}.'
-            )
-            # TODO(JVM): implement warning
+            else:
+                generic_elements.append(element)
         self.add_beamcolumn_elements(
             elastic_beamcolumn_elements,
             deformation_configuration,
@@ -271,97 +267,128 @@ class Figure3D:
             deformation_configuration,
             overlay=overlay,
         )
-        # self.add_two_node_link_elements(
-        #     two_node_link_elements,
-        #     deformation_configuration,
-        #     overlay=overlay,
-        # )
+        self.add_generic_elements(
+            [*generic_elements, *two_node_link_elements],
+            deformation_configuration,
+            overlay=overlay,
+        )
 
-    def add_bar_elements(  # noqa: C901
+    def add_generic_elements(
+        self,
+        elements: list[Element],
+        deformation_configuration: DeformationConfiguration | None = None,
+        *,
+        overlay: bool = False,
+    ) -> None:
+        """Draw explicitly supplied generic topology without per-element traces."""
+        self._add_scene_elements(
+            elements,
+            deformation_configuration,
+            name='Generic Elements',
+            overlay=overlay,
+        )
+
+    def _add_scene_elements(  # noqa: C901
+        self,
+        elements: list[Element] | list[Bar],
+        deformation_configuration: DeformationConfiguration | None,
+        *,
+        name: str,
+        overlay: bool,
+    ) -> None:
+        if not elements:
+            return
+        displacements = None
+        scale = 1.0
+        if deformation_configuration is not None:
+            cfg = deformation_configuration
+            scale = cfg.amplification_factor
+            assert scale is not None
+            name += ' (Deformed)'
+            row = cfg.data.iloc[cfg.step]
+            node_ids = {
+                node.uid
+                for element in elements
+                if not element.visibility.hidden_at_line_plots
+                for node in element.nodes
+            }
+            displacements = {}
+            for uid, node_values in row.groupby(level=0, sort=False):
+                values = node_values
+                if uid not in node_ids:
+                    continue
+                if row.index.names[-1] == 'dof':
+                    # OpenSees recorder DOF labels are one-based. Do not
+                    # accidentally interpret a rotation as a translation.
+                    values = values.droplevel(0)
+                    required_dofs = range(1, cfg.ndm + 1)
+                    if any(dof not in values.index for dof in required_dofs):
+                        msg = f'Node {uid}: missing translational displacement components.'
+                        raise ValueError(msg)
+                    values = values.loc[list(required_dofs)]
+                displacements[uid] = values.to_numpy()
+        scene = extract_scene(elements, displacements=displacements, scale=scale)
+        if scene.unsupported_element_ids:
+            warnings.warn(
+                f'No render topology for elements {scene.unsupported_element_ids}.',
+                stacklevel=2,
+            )
+        for trace in plotly_traces(
+            scene, name=name, opacity=0.5 if overlay else 1.0
+        ):
+            existing = self.find_data_by_name(trace['name'])  # type: ignore[arg-type]
+            if existing is None:
+                self.data.append(trace)
+                continue
+            # Merge components into existing batches, rebasing mesh connectivity.
+            if trace['type'] == 'mesh3d':
+                offset = len(existing['x'])  # type: ignore[arg-type]
+                for key in ('i', 'j', 'k'):
+                    existing[key].extend(  # type: ignore[attr-defined]
+                        index + offset
+                        for index in trace[key]  # type: ignore[union-attr]
+                    )
+            for key in ('x', 'y', 'z', 'customdata'):
+                existing[key].extend(trace[key])  # type: ignore[attr-defined]
+
+    def add_bar_elements(
         self,
         elements: list[Bar],
         deformation_configuration: DeformationConfiguration | None = None,
         *,
         overlay: bool = False,
     ) -> None:
-        """
-        Add bar elements to the 3D figure.
-
-        Args:
-            elements: A list of bar elements to be added to the figure.
-            deformation_configuration: Configuration for deformed shape plotting.
-                If None, the undeformed geometry is plotted.
-            overlay: If True, reduce the opacity of the plotted elements.
-        """
-        if overlay:
-            opacity = 0.5
-        else:
-            opacity = 1.0
-
-        if not elements:
+        """Add straight bar geometry, with element IDs available for hover."""
+        if deformation_configuration is not None:
+            self._add_scene_elements(
+                elements,
+                deformation_configuration,
+                name='Bar Elements',
+                overlay=overlay,
+            )
             return
 
-        coordinates_i: list[tuple[float, ...]] = []
-        coordinates_j: list[tuple[float, ...]] = []
-        for element in elements:
-            coordinates_i.append(element.nodes[0].coordinates)
-            coordinates_j.append(element.nodes[1].coordinates)
-        coordinates_i_array = np.array(coordinates_i)
-        coordinates_j_array = np.array(coordinates_j)
-        if deformation_configuration is not None:
-            displacements_i: list[tuple[float, ...]] = []
-            displacements_j: list[tuple[float, ...]] = []
-            for element in elements:
-                displacements_i.append(
-                    deformation_configuration.data.iloc[
-                        deformation_configuration.step
-                    ][element.nodes[0].uid]
-                )
-                displacements_j.append(
-                    deformation_configuration.data.iloc[
-                        deformation_configuration.step
-                    ][element.nodes[1].uid]
-                )
-            displacements_i_array = np.array(displacements_i)[
-                :, 0 : deformation_configuration.ndm
-            ]
-            displacements_j_array = np.array(displacements_j)[
-                :, 0 : deformation_configuration.ndm
-            ]
-            coordinates_i_array += (
-                displacements_i_array
-                * deformation_configuration.amplification_factor
-            )
-            coordinates_j_array += (
-                displacements_j_array
-                * deformation_configuration.amplification_factor
-            )
-
-        two_dimensional = 2
-        if coordinates_i_array.shape[1] == two_dimensional:
-            coordinates_i_array = np.column_stack(
-                (
-                    coordinates_i_array[:, 0],
-                    np.zeros(len(coordinates_i_array)),
-                    coordinates_i_array[:, 1],
-                )
-            )
-        if coordinates_j_array.shape[1] == two_dimensional:
-            coordinates_j_array = np.column_stack(
-                (
-                    coordinates_j_array[:, 0],
-                    np.zeros(len(coordinates_j_array)),
-                    coordinates_j_array[:, 1],
-                )
-            )
-
-        if deformation_configuration is not None:
-            name = 'Bar Elements (Deformed)'
-        else:
-            name = 'Bar Elements'
+        # Bars have fixed two-node connectivity; vectorize this hot path.
+        visible = [
+            element
+            for element in elements
+            if not element.visibility.hidden_at_line_plots
+        ]
+        if not visible:
+            return
+        coordinates = np.array(
+            [[node.coordinates for node in element.nodes] for element in visible],
+            dtype=float,
+        )
+        if coordinates.shape[-1] == TWO_DIMENSIONAL:
+            coordinates = np.insert(coordinates, 1, 0.0, axis=2)
+        segmented = np.full((len(visible), 3, 3), None, dtype=object)
+        segmented[:, :2, :] = coordinates
+        ids = np.full((len(visible), 3), None, dtype=object)
+        ids[:, :2] = np.array([element.uid for element in visible])[:, None]
+        name = 'Bar Elements'
         data = self.find_data_by_name(name)
-        if not data:
-            # Initialize
+        if data is None:
             data = {
                 'name': name,
                 'type': 'scatter3d',
@@ -369,18 +396,15 @@ class Figure3D:
                 'x': [],
                 'y': [],
                 'z': [],
-                'opacity': opacity,
-                'hoverinfo': 'skip',
-                'line': {'width': 5, 'color': '#0f24db'},
+                'customdata': [],
+                'opacity': 0.5 if overlay else 1.0,
+                'line': {'width': 4, 'color': '#0f24db'},
+                'hovertemplate': 'Element: %{customdata}<extra></extra>',
             }
             self.data.append(data)
-
-        for coordinates_i, coordinates_j in zip(
-            coordinates_i_array, coordinates_j_array, strict=False
-        ):
-            data['x'].extend((coordinates_i[0], coordinates_j[0], None))  # type: ignore
-            data['y'].extend((coordinates_i[1], coordinates_j[1], None))  # type: ignore
-            data['z'].extend((coordinates_i[2], coordinates_j[2], None))  # type: ignore
+        for index, key in enumerate(('x', 'y', 'z')):
+            data[key].extend(segmented[:, :, index].ravel().tolist())  # type: ignore[attr-defined]
+        data['customdata'].extend(ids.ravel().tolist())  # type: ignore[attr-defined]
 
     def add_beamcolumn_elements(
         self,
@@ -390,6 +414,8 @@ class Figure3D:
         overlay: bool = False,
     ) -> None:
         """Add beamcolumn elements to the figure."""
+        if not elements:
+            return
         if deformation_configuration is None:
             self._add_beamcolumn_elements_undeformed(elements, overlay=overlay)
         else:
@@ -405,6 +431,8 @@ class Figure3D:
         overlay: bool = False,
     ) -> None:
         """Add beamcolumn element offsets to the figure."""
+        if not elements:
+            return
         if deformation_configuration is None:
             self._add_beamcolumn_element_offsets_undeformed(
                 elements, overlay=overlay

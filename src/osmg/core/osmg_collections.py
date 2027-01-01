@@ -30,6 +30,8 @@ if TYPE_CHECKING:
 class Collection(UserDict[int, TV]):
     """Collection of objects."""
 
+    data: dict[int, TV] = field(default_factory=dict, init=False)
+
     def add(self, obj: TV) -> None:
         """
         Add an object to the collection.

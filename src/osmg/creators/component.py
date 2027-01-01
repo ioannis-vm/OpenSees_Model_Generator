@@ -24,6 +24,7 @@ from osmg.model_objects.element import (
     DispBeamColumn,
     ElasticBeamColumn,
     GeomTransf,
+    Lobatto,
     ModifiedStiffnessParameterConfig,
     TwoNodeLink,
 )
@@ -390,31 +391,35 @@ class BeamColumnCreator(BaseCreator):
             )
             res: ElasticBeamColumn | DispBeamColumn = elm_el
         elif self.element_type == 'disp':
-            raise NotImplementedError
-            # assert isinstance(section, FiberSection)
-            # assert modified_stiffness_config is None
-            # # TODO(JVM): add elastic section support
-            # transf = GeomTransf(
-            #     self.model.uid_generator,
-            #     transf_type,
-            #     offset_i,
-            #     offset_j,
-            #     *axes,
-            # )
-            # beam_integration = Lobatto(
-            #     uid_generator=self.model.uid_generator,
-            #     parent_section=section,
-            #     n_p=2,
-            # )
-            # elm_disp = DispBeamColumn(
-            #     uid_generator=self.model.uid_generator,
-            #     parent_component=assembly,
-            #     nodes=[node_i, node_j],
-            #     section=section,
-            #     geomtransf=transf,
-            #     integration=beam_integration,
-            # )
-            # res = elm_disp
+            if modified_stiffness_config is not None:
+                msg = 'Modified elastic stiffness parameters are not valid for dispBeamColumn.'
+                raise ValueError(msg)
+            if not isinstance(section, ElasticSection):
+                msg = (
+                    'FiberSection construction is not supported by this creator yet.'
+                )
+                raise NotImplementedError(msg)
+            transf = GeomTransf(
+                uid_generator=self.model.uid_generator,
+                transf_type=transf_type,
+                offset_i=offset_i,
+                offset_j=offset_j,
+                x_axis=axes[0],
+                y_axis=axes[1],
+                z_axis=axes[2],
+            )
+            integration = Lobatto(
+                uid_generator=self.model.uid_generator,
+                parent_section=section,
+                n_p=3,
+            )
+            res = DispBeamColumn(
+                uid_generator=self.model.uid_generator,
+                nodes=[node_i, node_j],
+                section=section,
+                geomtransf=transf,
+                integration=integration,
+            )
         else:
             msg = 'Invalid element type: {element_type.__name__}'
             raise ValueError(msg)

@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from osmg.analysis.load_case import (
+from osmg.analysis.solver import (
     combine,
     combine_single,
     ensure_minmax_level_exists_or_add,
@@ -34,14 +34,20 @@ class TestAddMinMaxLevel:
             names=['level_1', 'level_2', 'min/max'],
         )
         assert result.columns.equals(expected_columns)
-        assert np.allclose(result.iloc[:, :2].to_numpy(), test_df.to_numpy())
+        assert np.allclose(result.iloc[:, 0::2].to_numpy(), test_df.to_numpy())
+        assert np.allclose(result.iloc[:, 1::2].to_numpy(), test_df.to_numpy())
 
     def test_ensure_minmax_level_exists_or_add_existing_level(self) -> None:
         """Does not alter a DataFrame with an existing 'min/max' level."""
         has_minmax = pd.DataFrame(
-            [[1, 2], [3, 4]],
+            [[2, 1, 4, 3], [6, 5, 8, 7]],
             columns=pd.MultiIndex.from_tuples(
-                [('a', 'x', 'max'), ('a', 'y', 'min')],
+                [
+                    ('a', 'x', 'max'),
+                    ('a', 'x', 'min'),
+                    ('a', 'y', 'max'),
+                    ('a', 'y', 'min'),
+                ],
                 names=['level_1', 'level_2', 'min/max'],
             ),
         )
@@ -83,7 +89,7 @@ class TestCombineSingle:
         """Test the 'envelope' action in combine."""
         result = combine_single(self.df1, self.df2, 'envelope')
         expected = pd.DataFrame(
-            [[5, 5, 2, 2], [7, 7, 4, 4]],
+            [[5, 1, 6, 2], [7, 3, 8, 4]],
             columns=pd.MultiIndex.from_tuples(
                 [
                     ('a', 'x', 'max'),
@@ -157,7 +163,7 @@ class TestCombine:
         """Test combining  DataFrames with the 'envelope' action."""
         result = combine([self.df1, self.df2, self.df3], 'envelope')
         expected = pd.DataFrame(
-            [[9, 9, 5, 2], [11, 11, 7, 4]],
+            [[9, 1, 10, 2], [11, 3, 12, 4]],
             columns=pd.MultiIndex.from_tuples(
                 [
                     ('a', 'x', 'max'),
@@ -196,3 +202,93 @@ class TestCombine:
             ValueError, match=r'Action must be one of `add` or `envelope`.'
         ):
             combine([self.df1, self.df2], 'invalid')  # type: ignore
+
+
+def test_sparse_three_level_envelope_and_alignment() -> None:
+    """Real element/station/component labels are not a Cartesian product."""
+    columns = pd.MultiIndex.from_tuples(
+        [(10, 0.0, 'Fx'), (20, 0.5, 'Mz'), (10, 1.0, 'Fx')],
+        names=['element', 'station', 'response'],
+    )
+    index = pd.Index([0.0, 1.0], name='time')
+    first = pd.DataFrame([[-3, 7, 1], [10, -2, 4]], columns=columns, index=index)
+    second = pd.DataFrame([[-1, -5, 3], [6, 3, -8]], columns=columns, index=index)
+    second = second.iloc[::-1, ::-1]
+    combined = combine_single(first, second, 'envelope')
+    assert combined.index.equals(index)
+    expected = pd.DataFrame(
+        [[-1, -3, 7, -5, 3, 1], [10, 6, 3, -2, 4, -8]],
+        columns=ensure_minmax_level_exists_or_add(first).columns,
+        index=index,
+    )
+    pd.testing.assert_frame_equal(combined, expected)
+    pd.testing.assert_frame_equal(
+        combine_single(first, second, 'add'), first + second.reindex_like(first)
+    )
+
+
+def test_existing_envelope_with_different_bound_level_order() -> None:
+    """Align existing extrema even when the bounds level is not the last."""
+    ordinary = pd.DataFrame(
+        [[0.5, -3.0]], columns=pd.Index(['Fx', 'Mz'], name='response')
+    )
+    bounds = pd.DataFrame(
+        [[-2.0, 1.0, -4.0, -1.0]],
+        columns=pd.MultiIndex.from_tuples(
+            [('min', 'Fx'), ('max', 'Fx'), ('min', 'Mz'), ('max', 'Mz')],
+            names=['min/max', 'response'],
+        ),
+    )
+    expected = pd.DataFrame(
+        [[1.0, -2.0, -1.0, -4.0]],
+        columns=ensure_minmax_level_exists_or_add(ordinary).columns,
+    )
+    pd.testing.assert_frame_equal(
+        combine_single(ordinary, bounds, 'envelope'), expected
+    )
+
+
+@pytest.mark.parametrize('action', ['add', 'envelope'])
+def test_missing_step_labels(action: str) -> None:
+    """A result at a different step cannot be combined by row position."""
+    first = pd.DataFrame([[1], [2]], columns=['Fx'], index=[0, 1])
+    second = pd.DataFrame([[3], [4]], columns=['Fx'], index=[0, 2])
+    with pytest.raises(ValueError, match='different rows'):
+        combine_single(first, second, action)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize('action', ['add', 'envelope'])
+def test_duplicate_labels(action: str) -> None:
+    """Duplicated identifiers make physical response alignment ambiguous."""
+    first = pd.DataFrame([[1, 2]], columns=['Fx', 'Fx'])
+    with pytest.raises(ValueError, match='must be unique'):
+        combine_single(first, first, action)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ('labels', 'values'),
+    [
+        ([('Fx', 'max'), ('Mz', 'min')], [[1, 2]]),
+        ([('Fx', 'max'), ('Fx', 'min')], [[-1, 2]]),
+    ],
+)
+def test_invalid_envelope(
+    labels: list[tuple[str, str]], values: list[list[int]]
+) -> None:
+    """Reject incomplete and reversed bounds rather than hiding the mistake."""
+    invalid = pd.DataFrame(
+        values,
+        columns=pd.MultiIndex.from_tuples(labels, names=['response', 'min/max']),
+    )
+    with pytest.raises(ValueError, match=r'different columns|minimum greater'):
+        ensure_minmax_level_exists_or_add(invalid)
+
+
+def test_envelope_nan_and_mixed_numeric_types() -> None:
+    """Unknown responses stay unknown and mixed dtypes retain fractions."""
+    first = pd.DataFrame([[1, 2]], columns=['Fx', 'Mz'])
+    second = pd.DataFrame([[1.25, np.nan]], columns=['Fx', 'Mz'])
+    result = combine_single(first, second, 'envelope')
+    assert result['Fx', 'max'].iloc[0] == pytest.approx(1.25)
+    assert np.isnan(result['Mz', 'max'].iloc[0])
+    assert np.isnan(result['Mz', 'min'].iloc[0])

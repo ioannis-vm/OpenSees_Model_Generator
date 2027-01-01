@@ -1,0 +1,14 @@
+name: Unit and verification tests
+on: [push, pull_request]
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install OSMG and the tested OpenSeesPy version
+        run: python -m pip install . pytest openseespy==3.7.1.2 openseespylinux==3.7.1.2
+      - name: Run tests
+        run: python -m pytest src/osmg/tests
