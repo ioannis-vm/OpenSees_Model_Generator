@@ -147,8 +147,9 @@ Long-running jobs need process boundaries because OpenSees maintains a global
 mutable domain. Do not store that live domain in a GUI session. Use immutable
 model revisions, a run identifier, unit convention, convergence status and
 explicit result quantities. Never show results calculated for an earlier model
-as current after editing; retain them only as explicitly identified historical
-runs. Keep arbitrary code and native escape hatches in trusted Python workflows,
+as current after editing. Model history records only model definitions. Analysis
+execution, statuses, selected cases/steps and demands are derivative; export
+results and per-run provenance only when requested, outside model revision history. Keep arbitrary code and native escape hatches in trusted Python workflows,
 not an unauthenticated HTTP endpoint accepting executable text. Initial GUI is
 local-only; remote collaboration requires a separate authentication/security
 and storage design.
@@ -157,22 +158,50 @@ The first Studio implementation uses React/TypeScript and a local FastAPI
 service. The viewport is a batched CPU-projected Canvas view with orthographic
 camera controls; the offline exporter separately uses Plotly/WebGL. The UI
 can edit named elastic frame sections, coordinates, connectivity, fixed
-supports and multiple static nodal-load cases, save/open input JSON, run a
-selected 2D or 3D case and inspect actual nodal translations and reactions
-by load step. Context actions are tied to selected geometry. Successful results
+supports and multiple static nodal and uniform member-load cases, save/open
+versioned project JSON, run a selected 2D or 3D case and inspect actual nodal
+translations, reactions and labeled local frame end actions by load step. Context actions are tied to selected geometry. Successful results
 are invalidated by input changes. Each native analysis runs in an isolated
 subprocess; the JSON API is deliberately bounded and loopback-only.
 
-The planar XZ drawing workspace provides a fixed model-space grid, endpoint
-and midpoint snaps, orthogonal direction constraints and exact typed member
-lengths. Preview geometry does not mutate the model; Escape cancels. A snapped
+The 2D XZ and three spatial orthogonal working planes (XY, XZ and YZ) provide
+an explicit model-space offset and grid, endpoint and midpoint snaps,
+orthogonal direction constraints and exact typed member lengths. Real spatial
+coordinates are snapped only on the active plane, never merely to the projection
+of an off-plane node or member. Preview geometry does not mutate the model; Escape cancels. A snapped
 midpoint atomically splits the old frame member into two connected segments,
 retaining its section and the existing support/load assignments. Merely crossing
-an unsnapped member does not connect it. Three-dimensional model inspection and
-editing remain available, but direct 3D drawing needs a working-plane system.
+an unsnapped member does not connect it. Member-load assignments are handled
+transactionally on splits. Work-plane changes cancel pending construction.
+A separate transient preview overlay avoids repainting the base model on hover.
 The menu bar and load-case/analysis-options dialogs expose actual commands;
 Cancel changes nothing. Numerical blanks are rejected rather than silently
-interpreted as zero. This is a small but end-to-end workspace, not a static page.
+interpreted as zero. Model changes can be undone/redone; selecting an execution
+case or step count does not create a model edit or dirty its revision. This is a
+small but end-to-end workspace, not a static page.
+
+### Deadline-oriented and AI-accessible modeling
+
+The [headless CLI](headless-studio.md) validates the same input and runs the
+same native worker as Studio. It emits structured JSON errors/results, has
+explicit output conflict protection and independently isolated parallel solves.
+The [static analysis API](static-analysis-api.md) reports named local native end
+actions, reactions, displacements and separately identified run provenance.
+The engineer provides the project unit convention, geometry, properties,
+restraints, load patterns, cases and combination factors. OSMG does not impose
+one design code or check compliance. A building recipe can generate an explicit
+orthogonal multi-story frame from user-declared grids, levels, sections, supports
+and signed floor forces specified as totals or intensities. See
+`examples/building_frame.py`; the example numerically checks global force and
+moment equilibrium of separate gravity and lateral cases. In a real project,
+load derivation, effective stiffness, supports, diaphragm assumptions and
+acceptance criteria remain the engineer's responsibility.
+
+Python's signed linear-static combination helper requires caller confirmation
+of linear-elastic response with the same reference and stiffness. It aligns
+actual result labels and reports governing combinations from supplied factors;
+it never infers code factors or combines response-spectrum peaks as signed
+simultaneous static responses.
 
 For the desktop interaction model (not branding or visual style), see CSI's
 [modeling process](https://docs.csiamerica.com/help-files/sap/Getting_Started/Modeling_Process.htm),
@@ -186,9 +215,10 @@ pretending unsupported SAP features are implemented.
 
 ## Next engineering milestones
 
-1. **Project and drawing workflow:** versioned project files, import/export,
-   stable object IDs, undo/redo, snapping, grids/stories, selection/assignment
-   and a context-sensitive editor. No separate competing GUI model.
+1. **Project and drawing workflow:** versioned model-only revisions with
+   named commit/diff/revert and conflict-safe concurrent agent editing, plus
+   richer grid/story templates, snapping and selection/assignment. No separate
+   competing GUI model.
 2. **Elements and recipes:** native element catalog with explicit compatible DOF
    layouts/arguments/topology/result descriptors; common frame, steel, diaphragm,
    tributary loads, slab/wall and nonlinear connection recipes. Partition mixed

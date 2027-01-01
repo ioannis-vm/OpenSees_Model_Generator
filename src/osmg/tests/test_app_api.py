@@ -67,6 +67,11 @@ def _assert_gravity_result(result: dict[str, Any]) -> None:
         assert step['displacements']['Base'] == [0, 0, 0]
         assert step['reactions']['Base'][1] == pytest.approx(10 * i / 3)
         assert step['reactions']['Base'][2] == pytest.approx(30 * i / 3)
+        member = step['member_forces']['Beam']
+        assert member['i'] == pytest.approx(
+            {'Fx': 0, 'Fy': 10 * i / 3, 'Mz': 30 * i / 3}
+        )
+        assert member['j'] == pytest.approx({'Fx': 0, 'Fy': -10 * i / 3, 'Mz': 0})
 
 
 def test_real_static_solve_and_named_case_selection(
@@ -93,6 +98,21 @@ def test_real_static_solve_and_named_case_selection(
     assert end['displacements']['Tip'][0] == pytest.approx(2 * 3 / (200e6 * 0.02))
     assert end['displacements']['Tip'][1] == pytest.approx(0.0)
     assert end['reactions']['Base'][0] == pytest.approx(-2.0)
+    assert end['member_forces']['Beam']['i'] == pytest.approx(
+        {'Fx': -2, 'Fy': 0, 'Mz': 0}
+    )
+    assert end['member_forces']['Beam']['j'] == pytest.approx(
+        {'Fx': 2, 'Fy': 0, 'Mz': 0}
+    )
+    assert gravity.json()['provenance']['run_id'] != result['provenance']['run_id']
+    assert (
+        gravity.json()['provenance']['input_sha256']
+        != result['provenance']['input_sha256']
+    )
+    assert (
+        gravity.json()['provenance']['topology_sha256']
+        == result['provenance']['topology_sha256']
+    )
 
 
 @pytest.mark.parametrize(
@@ -241,3 +261,194 @@ def test_vertical_3d_frame_preserves_orientation(
     assert final['displacements']['Tip'][1] == pytest.approx(0.0)
     assert final['reactions']['Base'][0] == pytest.approx(-20000.0)
     assert final['reactions']['Base'][4] == pytest.approx(-60000.0)
+
+
+def test_concurrent_uniform_and_nodal_cases(
+    client: TestClient, model: dict[str, Any]
+) -> None:
+    pytest.importorskip('openseespy.opensees')
+    schemas = pytest.importorskip('osmg.app.schemas')
+    model['cases'].append(
+        {
+            'name': 'Uniform',
+            'member_loads': [
+                {'member': 'Beam', 'coordinate_system': 'global', 'values': [2, -1]},
+                {'member': 'Beam', 'coordinate_system': 'global', 'values': [0, -3]},
+            ],
+        }
+    )
+    uniform_model = {**model, 'case_name': 'Uniform'}
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        uniform = executor.submit(client.post, '/api/analyze', json=uniform_model)
+        gravity = executor.submit(client.post, '/api/analyze', json=model)
+        uniform_response = uniform.result()
+        gravity_response = gravity.result()
+    assert uniform_response.status_code == 200, uniform_response.text
+    assert gravity_response.status_code == 200, gravity_response.text
+    _assert_gravity_result(gravity_response.json())
+
+    # The global uniform force vector is (2,-4) kN/m along L=3 m.
+    # Exact Euler-Bernoulli elastic cantilever solutions:
+    # ux=wx*L**2/(2*EA), uy=wy*L**4/(8*EI).
+    result = uniform_response.json()
+    for i, step in enumerate(result['steps'], 1):
+        factor = i / 3
+        assert step['displacements']['Tip'][0] == pytest.approx(
+            factor * 2 * 3**2 / (2 * 200e6 * 0.02)
+        )
+        assert step['displacements']['Tip'][1] == pytest.approx(
+            factor * -4 * 3**4 / (8 * 200e6 * 8e-5)
+        )
+        assert step['reactions']['Base'] == pytest.approx(
+            [-6 * factor, 12 * factor, 18 * factor]
+        )
+        actions = step['member_forces']['Beam']
+        assert actions['i'] == pytest.approx(
+            {'Fx': -6 * factor, 'Fy': 12 * factor, 'Mz': 18 * factor}
+        )
+        assert actions['j'] == pytest.approx({'Fx': 0, 'Fy': 0, 'Mz': 0})
+
+    provenance = result['provenance']
+    assert provenance['status'] == 'succeeded'
+    assert provenance['analysis_type'] == 'Static'
+    assert provenance['unit_system'] == model['units']
+    assert provenance['completed_steps'] == 3
+    assert provenance['final_load_factor'] == pytest.approx(1.0)
+    assert provenance['solver_version']
+    assert provenance['analysis_settings']['record_frame_end_actions'] is True
+    full_hash = schemas.analyze_input_sha256(
+        schemas.AnalyzeRequest.model_validate(uniform_model)
+    )
+    assert provenance['input_sha256'] == full_hash
+    assert provenance['run_id'] != gravity_response.json()['provenance']['run_id']
+    assert (
+        provenance['input_sha256']
+        != gravity_response.json()['provenance']['input_sha256']
+    )
+
+    # An identical requested snapshot has the same fingerprint but a
+    # distinct immutable run identity. Different list/order snapshots may
+    # intentionally have different full input fingerprints.
+    repeated = client.post('/api/analyze', json=uniform_model)
+    assert repeated.status_code == 200, repeated.text
+    repeated_provenance = repeated.json()['provenance']
+    assert repeated_provenance['input_sha256'] == full_hash
+    assert repeated_provenance['run_id'] != provenance['run_id']
+
+
+@pytest.mark.parametrize('reverse_member', [False, True])
+def test_uniform_3d_frame_loads_and_local_actions(
+    client: TestClient, *, reverse_member: bool
+) -> None:
+    pytest.importorskip('openseespy.opensees')
+    ends = ['Base', 'Tip']
+    if reverse_member:
+        ends.reverse()
+    model = {
+        'name': 'Vertical distributed cantilever',
+        'dimensionality': '3D Frame',
+        'units': 'kN, m',
+        'nodes': [
+            {'name': 'Base', 'coordinates': [0, 0, 0]},
+            {'name': 'Tip', 'coordinates': [0, 0, 3]},
+        ],
+        'sections': [
+            {
+                'name': 'S',
+                'e_mod': 200e6,
+                'area': 0.02,
+                'inertia': 8e-5,
+                'i_y': 4e-5,
+                'g_mod': 77e6,
+                'j_mod': 8e-5,
+            },
+        ],
+        'beams': [
+            {'name': 'Beam', 'start': ends[0], 'end': ends[1], 'section': 'S'}
+        ],
+        'supports': [{'node': 'Base', 'dofs': [True] * 6}],
+        'cases': [
+            {
+                'name': 'Uniform',
+                'member_loads': [
+                    {
+                        'member': 'Beam',
+                        'coordinate_system': 'global',
+                        'values': [4, 3, -2],
+                    }
+                ],
+            }
+        ],
+        'case_name': 'Uniform',
+        'steps': 3,
+    }
+    response = client.post('/api/analyze', json=model)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['model']['elements'][0]['nodes'] == ends
+    final = result['steps'][-1]
+    assert final['displacements']['Tip'][:3] == pytest.approx(
+        [
+            4 * 3**4 / (8 * 200e6 * 4e-5),
+            3 * 3**4 / (8 * 200e6 * 8e-5),
+            -2 * 3**2 / (2 * 200e6 * 0.02),
+        ]
+    )
+    assert final['reactions']['Base'] == pytest.approx([-12, -9, 6, 13.5, -18, 0])
+    actions = final['member_forces']['Beam']
+    # OSMG vertical +Z x-axis, z=global +X and y=global -Y. Reversing
+    # connectivity flips local x/y, not z, and changes which end is fixed.
+    base_actions = {
+        'Fx': -6 if reverse_member else 6,
+        'Fy': -9 if reverse_member else 9,
+        'Fz': -12,
+        'Mx': 0,
+        'My': -18 if reverse_member else 18,
+        'Mz': 13.5,
+    }
+    assert actions['j' if reverse_member else 'i'] == pytest.approx(base_actions)
+    assert actions['i' if reverse_member else 'j'] == pytest.approx(
+        dict.fromkeys(base_actions, 0)
+    )
+
+
+@pytest.mark.parametrize(
+    'load',
+    [
+        {'member': 'Unknown', 'coordinate_system': 'global', 'values': [0, -4]},
+        {'member': 'Beam', 'coordinate_system': 'local', 'values': [0, -4]},
+        {'member': 'Beam', 'values': [0, -4]},
+        {'member': 'Beam', 'coordinate_system': 'global', 'values': [0, -4, 2]},
+        {'member': 'Beam', 'coordinate_system': 'global', 'values': [False, -4]},
+        {'member': 'Beam', 'coordinate_system': 'global', 'values': [0, '-4']},
+    ],
+)
+def test_invalid_uniform_load_is_422(
+    client: TestClient, model: dict[str, Any], load: dict[str, Any]
+) -> None:
+    model['cases'] = [{'name': 'Gravity', 'member_loads': [load]}]
+    response = client.post('/api/analyze', json=model)
+    assert response.status_code == 422, response.text
+    assert response.json()['detail'][0]['msg']
+
+
+def test_nonfinite_uniform_load_is_422(
+    client: TestClient, model: dict[str, Any]
+) -> None:
+    model['cases'] = [
+        {
+            'name': 'Gravity',
+            'member_loads': [
+                {
+                    'member': 'Beam',
+                    'coordinate_system': 'global',
+                    'values': [0, 123456.0],
+                }
+            ],
+        }
+    ]
+    raw = json.dumps(model).replace('123456.0', '1e999')
+    response = client.post(
+        '/api/analyze', content=raw, headers={'Content-Type': 'application/json'}
+    )
+    assert response.status_code == 422, response.text

@@ -8,6 +8,7 @@ export type Section = {
   i_y?: number;
   g_mod?: number;
   j_mod?: number;
+  weight_per_length?: number;
 };
 export type Beam = {
   name: string;
@@ -17,7 +18,12 @@ export type Beam = {
 };
 export type Support = { node: string; dofs: boolean[] };
 export type Load = { node: string; values: number[] };
-export type Case = { name: string; loads: Load[] };
+export type MemberLoad = {
+  member: string;
+  coordinate_system: "global";
+  values: number[];
+};
+export type Case = { name: string; loads: Load[]; member_loads?: MemberLoad[] };
 export type Project = {
   name: string;
   dimensionality: Dimension;
@@ -38,16 +44,38 @@ export type ViewModel = {
     render_faces?: number[][];
   }[];
 };
+export type EndActionComponent = "Fx" | "Fy" | "Fz" | "Mx" | "My" | "Mz";
+export type MemberEndActions = {
+  i: Partial<Record<EndActionComponent, number>>;
+  j: Partial<Record<EndActionComponent, number>>;
+};
 export type Step = {
   label: string | number;
   displacements: Record<string, number[]>;
   reactions: Record<string, number[]>;
+  member_forces?: Record<string, MemberEndActions>;
+};
+export type AnalysisProvenance = {
+  schema_version: 1;
+  run_id: string;
+  input_sha256: string;
+  topology_sha256: string;
+  solver_version: string;
+  analysis_type: "Static";
+  status: "succeeded";
+  unit_system: string;
+  started_utc: string;
+  finished_utc: string;
+  completed_steps: number;
+  final_load_factor: number;
+  analysis_settings: Record<string, unknown>;
 };
 export type Result = {
   case_name: string;
   unit_system: string;
   model: ViewModel;
   steps: Step[];
+  provenance?: AnalysisProvenance | null;
 };
 export type Selection = { kind: "node" | "element"; name: string };
 export type Page =
@@ -131,6 +159,16 @@ export function changeDimension(
           ? [l.values[0], 0, l.values[1], 0, -l.values[2], 0]
           : [l.values[0], l.values[2], -l.values[4]],
       })),
+      ...(c.member_loads
+        ? {
+            member_loads: c.member_loads.map((l) => ({
+              ...l,
+              values: to3
+                ? [l.values[0], 0, l.values[1]]
+                : [l.values[0], l.values[2]],
+            })),
+          }
+        : {}),
     })),
   };
 }
@@ -140,7 +178,9 @@ export function validateProject(value: unknown): asserts value is Project {
   const p = value as Project;
   if (
     typeof p.name !== "string" ||
+    !p.name.trim() ||
     typeof p.units !== "string" ||
+    !p.units.trim() ||
     !["2D Frame", "3D Frame"].includes(p.dimensionality)
   )
     throw Error("Invalid project name, units or dimensionality.");
@@ -225,6 +265,24 @@ export function validateProject(value: unknown): asserts value is Project {
     throw Error(
       "Invalid or duplicate nodal loads; at least one case is required.",
     );
+  const beamNames = new Set(p.beams.map((b) => b.name));
+  if (
+    p.cases.some(
+      (c) =>
+        c.member_loads !== undefined &&
+        (!Array.isArray(c.member_loads) ||
+          c.member_loads.some(
+            (l) =>
+              !l ||
+              !beamNames.has(l.member) ||
+              l.coordinate_system !== "global" ||
+              !numericArray(l.values, ndm),
+          )),
+    )
+  )
+    throw Error(
+      "Invalid member load. Use finite global force-per-length vectors on existing members.",
+    );
 }
 export function isResult(value: unknown): value is Result {
   if (!value || typeof value !== "object") return false;
@@ -256,26 +314,35 @@ export function applyDrawing(
   end?: DrawPoint,
   section?: string,
 ): DrawResult {
-  if (original.dimensionality !== "2D Frame")
-    throw Error("Direct drawing currently supports only the 2D XZ plane.");
+  const dimension = axes(original.dimensionality).length;
   if (end && !original.sections.some((s) => s.name === section))
     throw Error("Select an existing elastic section before drawing a member.");
   const points = [start, ...(end ? [end] : [])];
   if (
     points.some(
       (p) =>
-        p.coordinates.length !== 2 || !p.coordinates.every(Number.isFinite),
+        p.coordinates.length !== dimension ||
+        !p.coordinates.every(Number.isFinite),
     )
   )
-    throw Error("Drawing coordinates must be finite 2D XZ values.");
-  const tolerance =
-    1e-9 * Math.max(1, ...points.flatMap((p) => p.coordinates.map(Math.abs)));
+    throw Error(
+      "Drawing coordinates must be finite and match the model dimension.",
+    );
+  const tolerance = Math.max(
+    1e-9,
+    Number.EPSILON *
+      16 *
+      Math.max(1, ...points.flatMap((p) => p.coordinates.map(Math.abs))),
+  );
   const close = (a: number[], b: number[]) =>
-    Math.hypot(a[0] - b[0], a[1] - b[1]) <= tolerance;
+    a.length === dimension &&
+    b.length === dimension &&
+    Math.hypot(...a.map((x, i) => x - b[i])) <= tolerance;
   if (end && close(start.coordinates, end.coordinates))
     throw Error("Zero-length members are not allowed.");
   const nodes = [...original.nodes],
     beams = [...original.beams];
+  let cases = original.cases;
   const splitNames: string[] = [];
 
   function requireNode(name: string): Node {
@@ -335,10 +402,9 @@ export function applyDrawing(
       const beam = beams[index],
         a = requireNode(beam.start),
         b = requireNode(beam.end);
-      const midpoint = [
-        (a.coordinates[0] + b.coordinates[0]) / 2,
-        (a.coordinates[1] + b.coordinates[1]) / 2,
-      ];
+      const midpoint = a.coordinates.map(
+        (value, i) => value / 2 + b.coordinates[i] / 2,
+      );
       if (!close(midpoint, point.coordinates))
         throw Error("Midpoint snap no longer matches its member.");
       const node = makeNode(midpoint);
@@ -356,6 +422,26 @@ export function applyDrawing(
         { ...beam, end: node.name },
         { ...beam, name: secondName, start: node.name },
       );
+      // Global uniform force per length is unchanged on each child segment.
+      // Inheriting its value (not half of it) preserves the total applied
+      // distributed load and allows atomic undo/redo of the full operation.
+      cases = cases.map((c) => {
+        const loads =
+          c.member_loads?.filter((l) => l.member === beam.name) ?? [];
+        return loads.length
+          ? {
+              ...c,
+              member_loads: [
+                ...(c.member_loads ?? []),
+                ...loads.map((load) => ({
+                  ...load,
+                  member: secondName,
+                  values: [...load.values],
+                })),
+              ],
+            }
+          : c;
+      });
       splitNames.push(beam.name + " → " + beam.name + " + " + secondName);
       return node;
     }
@@ -388,7 +474,7 @@ export function applyDrawing(
     nodes.length !== original.nodes.length ||
     beams.length !== original.beams.length;
   return {
-    project: changed ? { ...original, nodes, beams } : original,
+    project: changed ? { ...original, nodes, beams, cases } : original,
     selection,
     message:
       (changed ? (end ? "Drew member " : "Drew node ") : "Reused node ") +

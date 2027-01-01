@@ -35,6 +35,9 @@ classifiers = [
 ]
 keywords = ["seismic", "structural engineering", "OpenSees", "modeling"]
 
+[project.scripts]
+osmg-studio = "osmg.app.cli:main"
+
 [project.optional-dependencies]
 app = [
     "fastapi>=0.110",

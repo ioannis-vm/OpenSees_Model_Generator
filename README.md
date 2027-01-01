@@ -28,8 +28,29 @@ cd app && npm ci && npm run build && cd ..
 python -m osmg.app --ui-directory app/dist
 ```
 
-Open `http://127.0.0.1:8765`. This is an early engineering workspace, not
-a validated design application. See the Studio README for the tested scope.
+Open `http://127.0.0.1:8765`. This is an early engineering workspace for obtaining
+analysis demands, not a design/code-compliance application. See the Studio
+README for the tested scope.
+
+### Direct and concurrent engineering workflows
+
+Engineers, scripts and AI agents can use the [headless interface](docs/headless-studio.md)
+without a browser or a running server. It uses the same validated model and
+native solver as Studio:
+
+```sh
+python -m osmg.app.cli schema
+python -m osmg.app.cli validate examples/studio_cantilever.osmg.json
+python -m osmg.app.cli solve examples/studio_cantilever.osmg.json --case WIND --steps 4
+python -m examples.building_frame --request building.json
+```
+
+The [static analysis API](docs/static-analysis-api.md) documents named model
+input, global uniform member loads, local member end actions and machine-readable
+results. Independent requests run in isolated worker processes. Explicit
+linear-static combinations use project-supplied factors, not assumed design-code
+requirements. Model history belongs to model definitions; results are derived
+and can be exported when needed, not stored as model revisions.
 
 ### External resources
 

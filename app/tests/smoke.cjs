@@ -61,7 +61,64 @@ const assert = require("node:assert/strict");
   const saved = path.join(temp, "saved.osmg.json");
   await file.saveAs(saved);
   const model = JSON.parse(await fs.readFile(saved, "utf8"));
-  assert.equal(model.cases[0].loads[0].values[0], 10000);
+  assert.equal(model.format, "osmg-studio");
+  assert.equal(model.version, 1);
+  assert.equal(model.project.cases[0].loads[0].values[0], 10000);
+  assert.deepEqual(model.analysis, { caseName: "WIND", steps: 4 });
+  assert.equal(
+    await page.getByLabel("Project save state").innerText(),
+    "No unsaved changes",
+  );
+  await page.getByRole("button", { name: /Load cases/ }).click();
+  await page.getByLabel("N2 FX").fill("15000");
+  await page.getByLabel("N2 FX").press("Tab");
+  assert.match(
+    await page.getByLabel("Project save state").innerText(),
+    /Unsaved changes/,
+  );
+  // Refuse to replace an unsaved document, then confirm undo/redo restores
+  // the saved revision precisely and invalidates stale results.
+  page.once("dialog", (d) => void d.dismiss());
+  await page.getByRole("button", { name: "Example", exact: true }).click();
+  assert.equal(await page.getByLabel("N2 FX").inputValue(), "15000");
+  await page.getByRole("button", { name: "Undo model edit" }).click();
+  assert.equal(await page.getByLabel("N2 FX").inputValue(), "10000");
+  assert.equal(
+    await page.getByLabel("Project save state").innerText(),
+    "No unsaved changes",
+  );
+  await page.getByRole("button", { name: "Redo model edit" }).click();
+  assert.equal(await page.getByLabel("N2 FX").inputValue(), "15000");
+  await page.locator(".editor-head h2").click();
+  await page.keyboard.press("Control+z");
+  assert.equal(await page.getByLabel("N2 FX").inputValue(), "10000");
+  // The old result is invalid after undo or redo.
+  await page.getByRole("button", { name: /Results 0/ }).click();
+  assert.match(
+    await page.locator(".editor").innerText(),
+    /No analysis results/,
+  );
+  await page.screenshot({ path: path.join(temp, "undo-redo.png") });
+  // Unsupported version must leave the current project intact.
+  const futurePath = path.join(temp, "future.osmg.json");
+  await fs.writeFile(futurePath, JSON.stringify({ ...model, version: 999 }));
+  await page.locator("input[type=file]").setInputFiles(futurePath);
+  assert.match(
+    await page.getByRole("alert").innerText(),
+    /Unsupported OSMG Studio project version/,
+  );
+  await page.getByRole("button", { name: "Dismiss warning" }).click();
+  // Original bare-model JSON is a supported legacy import.
+  const legacyPath = path.join(temp, "legacy.osmg.json");
+  await fs.writeFile(legacyPath, JSON.stringify(model.project));
+  await page.locator("input[type=file]").setInputFiles(legacyPath);
+  await page.getByText(/Legacy model opened/).waitFor();
+  await page.getByRole("button", { name: /Load cases/ }).click();
+  assert.equal(await page.getByLabel("N2 FX").inputValue(), "10000");
+  assert.equal(
+    await page.getByRole("button", { name: "Undo model edit" }).isDisabled(),
+    true,
+  );
   // Confirm dependency-aware deletion is blocked via the context menu.
   await page.getByRole("button", { name: /Nodes 2/ }).click();
   await page.getByLabel("Node N2 name").click({ button: "right" });
@@ -79,8 +136,49 @@ const assert = require("node:assert/strict");
   await page.getByText(/Analysis completed/).waitFor({ timeout: 90000 });
   assert.match(await page.locator(".editor").innerText(), /0.0225/);
   await page.screenshot({ path: path.join(temp, "3d-results.png") });
+  // A true 3D work-plane offset must not snap to the projected XY image
+  // of an existing node at another elevation.
+  await page.getByLabel("Drawing work plane").selectOption("XY");
+  await page.getByLabel("Work plane offset").fill("5");
+  await page.getByLabel("Work plane offset").press("Tab");
+  await page.getByRole("button", { name: "⊙ Node", exact: true }).click();
+  await page.getByText("PLACE NODE", { exact: true }).waitFor();
+  const planeCanvas = page.getByLabel("Interactive structural model");
+  await page.waitForFunction(() => document.body.innerText.includes("CAD"));
+  let b3 = await planeCanvas.boundingBox();
+  await planeCanvas.click({ position: { x: b3.width / 2, y: b3.height / 2 } });
+  await page.getByLabel("N3 Z").waitFor();
+  assert.equal(await page.getByLabel("N3 Z").inputValue(), "5");
+  await page.screenshot({ path: path.join(temp, "3d-work-plane.png") });
+  await page.getByRole("button", { name: "Undo model edit" }).click();
+  assert.equal(await page.getByLabel("N3 Z").count(), 0);
+  // Draw a connected branch in the YZ plane through the true midpoint.
+  await page.getByLabel("Drawing work plane").selectOption("YZ");
+  await page.getByLabel("Work plane offset").fill("0");
+  await page.getByLabel("Work plane offset").press("Tab");
+  await page.getByRole("button", { name: "╱ Member", exact: true }).click();
+  await page.getByText("BEAM START", { exact: true }).waitFor();
+  b3 = await planeCanvas.boundingBox();
+  await planeCanvas.click({ position: { x: b3.width / 2, y: b3.height / 2 } });
+  await page.getByLabel("Member length").waitFor();
+  b3 = await planeCanvas.boundingBox();
+  await page.mouse.move(
+    b3.x + b3.width / 2 + b3.height * 0.42,
+    b3.y + b3.height / 2,
+  );
+  await page.getByLabel("Member length").fill("2");
+  await page.getByLabel("Member length").press("Enter");
+  await page.getByText(/Connected midpoint split/).waitFor();
+  await page.getByRole("button", { name: /Nodes 4/ }).click();
+  assert.equal(await page.getByLabel("N4 Y").inputValue(), "2");
+  assert.equal(await page.getByLabel("N4 Z").inputValue(), "1.5");
+  await page.getByRole("button", { name: "Run analysis" }).click();
+  await page.getByText(/Analysis completed/).waitFor({ timeout: 90000 });
+  assert.match(await page.locator(".editor").innerText(), /0.0225/);
+  await page.screenshot({ path: path.join(temp, "3d-drawn-results.png") });
   // Desktop menu dialogs are transactional. Cancel changes neither case
   // nor step settings; OK commits an explicitly chosen value.
+  page.once("dialog", (d) => void d.accept());
   await page.getByRole("button", { name: "Example", exact: true }).click();
   await page.getByRole("menuitem", { name: "Analysis", exact: true }).click();
   await page.getByRole("menuitem", { name: "Analysis options…" }).click();
@@ -88,11 +186,27 @@ const assert = require("node:assert/strict");
   await page.screenshot({ path: path.join(temp, "analysis-dialog.png") });
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.equal(await page.getByLabel("Static load steps").inputValue(), "4");
+  assert.equal(
+    await page.getByRole("button", { name: "Undo model edit" }).isDisabled(),
+    true,
+  );
   await page.getByRole("menuitem", { name: "Analysis", exact: true }).click();
   await page.getByRole("menuitem", { name: "Analysis options…" }).click();
   await page.getByLabel("Number of steps").fill("3");
   await page.getByRole("button", { name: "OK", exact: true }).click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('[aria-label="Static load steps"]').value === "3",
+  );
   assert.equal(await page.getByLabel("Static load steps").inputValue(), "3");
+  assert.equal(
+    await page.getByRole("button", { name: "Undo model edit" }).isDisabled(),
+    true,
+  );
+  assert.equal(
+    await page.getByLabel("Project save state").innerText(),
+    "No unsaved changes",
+  );
   await page.getByRole("menuitem", { name: "Define", exact: true }).click();
   await page.getByRole("menuitem", { name: "Load cases…" }).click();
   await page.getByLabel("Load case", { exact: true }).selectOption("");
@@ -138,7 +252,9 @@ const assert = require("node:assert/strict");
   const drawnFile = await capture;
   const drawnPath = path.join(temp, "drawn.osmg.json");
   await drawnFile.saveAs(drawnPath);
-  const drawn = JSON.parse(await fs.readFile(drawnPath, "utf8"));
+  const drawnFileJson = JSON.parse(await fs.readFile(drawnPath, "utf8"));
+  const drawn = drawnFileJson.project;
+  assert.deepEqual(drawnFileJson.analysis, { caseName: "WIND", steps: 3 });
   assert.equal(drawn.nodes.length, 4);
   assert.equal(drawn.beams.length, 3);
   assert.deepEqual(
@@ -161,6 +277,50 @@ const assert = require("node:assert/strict");
   await page.getByText(/Analysis completed/).waitFor({ timeout: 90000 });
   assert.match(await page.locator(".editor").innerText(), /0.0225/);
   await page.screenshot({ path: path.join(temp, "drawn-model-results.png") });
+  // Solve a real uniform member load together with the example tip load.
+  // Euler-Bernoulli: PL^3/(3EI) + wL^4/(8EI) = 0.02503125 m.
+  await page.getByRole("button", { name: "Example", exact: true }).click();
+  await page.getByRole("button", { name: /Load cases/ }).click();
+  await page
+    .getByRole("button", { name: "+ Uniform member load", exact: true })
+    .click();
+  await page.getByLabel("B1 UDL X row 1").fill("2000");
+  await page.getByLabel("B1 UDL X row 1").press("Tab");
+  await page.getByRole("button", { name: "Run analysis" }).click();
+  await page.getByText(/Analysis completed/).waitFor({ timeout: 90000 });
+  await page.getByRole("button", { name: "Member end actions" }).click();
+  assert.match(
+    await page.locator(".editor").innerText(),
+    /NOT section-force sign convention/,
+  );
+  await page.locator(".provenance summary").click();
+  const captureAnalysis = page.waitForEvent("download");
+  await page
+    .getByRole("button", { name: "Analysis JSON", exact: true })
+    .click();
+  const nativePath = path.join(temp, "uniform-load.osmg-analysis.json");
+  await (await captureAnalysis).saveAs(nativePath);
+  const record = JSON.parse(await fs.readFile(nativePath, "utf8"));
+  assert.equal(record.format, "osmg-studio-analysis");
+  assert.deepEqual(record.request.cases[0].member_loads, [
+    { member: "B1", coordinate_system: "global", values: [2000, 0] },
+  ]);
+  const final = record.response.steps.at(-1);
+  assert.ok(Math.abs(final.displacements.N2[0] - 0.02503125) < 1e-7);
+  assert.ok(Math.abs(final.reactions.N1[0] + 26000) < 1e-5);
+  assert.ok(Math.abs(Math.abs(final.member_forces.B1.i.Fy) - 26000) < 1e-5);
+  assert.ok(Math.abs(Math.abs(final.member_forces.B1.i.Mz) - 69000) < 1e-4);
+  assert.equal(record.response.provenance.status, "succeeded");
+  assert.match(record.response.provenance.input_sha256, /^[a-f0-9]{64}$/);
+  const exported = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export CSV", exact: true }).click();
+  const csvPath = path.join(temp, "uniform-load-member-end-actions.csv");
+  await (await exported).saveAs(csvPath);
+  const csv = await fs.readFile(csvPath, "utf8");
+  assert.ok(csv.includes(record.response.provenance.input_sha256));
+  assert.ok(csv.includes("Native local nodal-end resisting actions"));
+  await page.screenshot({ path: path.join(temp, "member-end-actions.png") });
+
   console.log(
     "Browser smoke test: real API solve 2D cantilever 0.0225 m; quarter-step 0.005625 m; reaction -20000 N; edit load and re-solve 0.01125 m; JSON save/load; dependent deletion blocked; 3D solve; menu dialogs; typed-length midpoint drawing; connected-model solve; page errors",
     errors,

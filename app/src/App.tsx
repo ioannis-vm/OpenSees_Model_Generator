@@ -6,8 +6,31 @@ import {
   type MouseEvent,
 } from "react";
 import Viewport from "./Viewport";
+import { resolveWorkPlane, isOnWorkPlane, type WorkPlaneName } from "./drawing";
+import {
+  type DocumentHistory,
+  type ProjectDocument,
+  type AnalysisConfiguration,
+  commitDocument,
+  createDocumentHistory,
+  isDirty,
+  makeDocument,
+  markSaved,
+  parseProjectFile,
+  redoDocument,
+  serializeProjectFile,
+  undoDocument,
+} from "./projectDocument";
 import MenuBar, { type MenuGroup } from "./MenuBar";
 import { LoadCaseDialog, AnalysisOptionsDialog } from "./StudioDialogs";
+import {
+  type ResultKind,
+  forceComponents,
+  resultConvention,
+  validateAnalysisResponse,
+  serializeAnalysisRecord,
+  resultCsv,
+} from "./resultExport";
 import {
   type Project,
   type Page,
@@ -16,6 +39,7 @@ import {
   type Dimension,
   type Section,
   type DrawPoint,
+  type MemberLoad,
   applyDrawing,
   makeExample,
   axes,
@@ -50,6 +74,16 @@ const fmt = (x: number | undefined) =>
     : Number.isFinite(x)
       ? Number(x.toPrecision(6)).toString()
       : "—";
+function downloadText(text: string, fileName: string, mime: string) {
+  const a = document.createElement("a");
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const safeFileName = (name: string) =>
+  name.replace(/[^a-z0-9-]+/gi, "_") || "model";
 const Numeric = ({
   value,
   onChange,
@@ -61,18 +95,29 @@ const Numeric = ({
   onInvalid: (message: string) => void;
   label: string;
 }) => {
-  const [draft, setDraft] = useState(value === undefined ? "" : String(value));
-  useEffect(() => setDraft(value === undefined ? "" : String(value)), [value]);
-  const valid = draft.trim() !== "" && Number.isFinite(Number(draft));
+  // The committed prop is the source of truth when not editing; an undo,
+  // redo or modal OK is therefore displayed in the same render, not an
+  // effect later. Draft text exists only for the active field.
+  const [draft, setDraft] = useState<string | null>(null);
+  const cancel = useRef(false);
+  const committed = value === undefined ? "" : String(value);
+  const displayed = draft ?? committed;
+  const valid = displayed.trim() !== "" && Number.isFinite(Number(displayed));
   function commit() {
-    if (!valid) {
-      setDraft(value === undefined ? "" : String(value));
-      onInvalid(label + ": enter a finite number. Previous value retained.");
-    } else {
-      const next = Number(draft);
-      if (next !== value) onChange(next);
-      setDraft(value === undefined ? "" : String(value));
+    if (cancel.current) {
+      cancel.current = false;
+      setDraft(null);
+      return;
     }
+    if (draft !== null) {
+      if (!valid)
+        onInvalid(label + ": enter a finite number. Previous value retained.");
+      else {
+        const next = Number(draft);
+        if (next !== value) onChange(next);
+      }
+    }
+    setDraft(null);
   }
   return (
     <input
@@ -85,13 +130,15 @@ const Numeric = ({
       }
       type="number"
       step="any"
-      value={draft}
+      value={displayed}
       onChange={(e) => setDraft(e.currentTarget.value)}
       onBlur={commit}
       onKeyDown={(e) => {
         if (e.key === "Enter") e.currentTarget.blur();
-        if (e.key === "Escape")
-          setDraft(value === undefined ? "" : String(value));
+        if (e.key === "Escape") {
+          cancel.current = true;
+          e.currentTarget.blur();
+        }
       }}
     />
   );
@@ -105,19 +152,25 @@ const Text = ({
   onChange: (x: string) => void;
   label: string;
 }) => {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
+  const [draft, setDraft] = useState<string | null>(null);
+  const cancel = useRef(false);
   return (
     <input
       aria-label={label}
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
+      value={draft ?? value}
+      onChange={(e) => setDraft(e.currentTarget.value)}
       onBlur={() => {
-        if (draft.trim() !== value) onChange(draft.trim());
-        setDraft(value === draft.trim() ? draft : value);
+        if (!cancel.current && draft !== null && draft.trim() !== value)
+          onChange(draft.trim());
+        cancel.current = false;
+        setDraft(null);
       }}
       onKeyDown={(e) => {
         if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") {
+          cancel.current = true;
+          e.currentTarget.blur();
+        }
       }}
     />
   );
@@ -182,14 +235,19 @@ const updateAt = <T,>(a: T[], i: number, v: T) =>
 const removeAt = <T,>(a: T[], i: number) => a.filter((_, j) => i !== j);
 
 export default function App() {
-  const [project, setProject] = useState<Project>(makeExample);
+  const [history, setHistory] = useState<DocumentHistory>(() =>
+    createDocumentHistory(makeDocument(makeExample())),
+  );
+  const historyRef = useRef(history);
+  const projectDocument = history.present;
+  const project = projectDocument.project;
+  const { caseName, steps } = projectDocument.analysis;
+  const dirty = isDirty(history);
   const [page, setPage] = useState<Page>("nodes");
   const [selection, setSelection] = useState<Selection | null>({
     kind: "node",
     name: "N2",
   });
-  const [caseName, setCaseName] = useState("WIND");
-  const [steps, setSteps] = useState(4);
   const [result, setResult] = useState<Result | null>(null);
   const [step, setStep] = useState(0);
   const [scale, setScale] = useState(30);
@@ -202,6 +260,8 @@ export default function App() {
     "select",
   );
   const [gridSpacing, setGridSpacing] = useState(0.5);
+  const [workPlane, setWorkPlane] = useState<WorkPlaneName>("XZ");
+  const [planeOffset, setPlaneOffset] = useState(0);
   const [snapGrid, setSnapGrid] = useState(true);
   const [snapEnds, setSnapEnds] = useState(true);
   const [snapMid, setSnapMid] = useState(true);
@@ -230,8 +290,69 @@ export default function App() {
   }, []);
   const invalidNumeric = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
-  const projectRef = useRef(project);
-  projectRef.current = project;
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  function updateHistory(next: DocumentHistory) {
+    historyRef.current = next;
+    setHistory(next);
+  }
+  function reconcileSelection(p: Project) {
+    setSelection((old) =>
+      old &&
+      (old.kind === "node"
+        ? p.nodes.some((n) => n.name === old.name)
+        : p.beams.some((b) => b.name === old.name))
+        ? old
+        : null,
+    );
+  }
+  function invalidate() {
+    invalidNumeric.current = false;
+    setResult(null);
+    setStep(0);
+    setError("");
+  }
+  function historyMove(direction: "undo" | "redo") {
+    if (running) return;
+    const old = historyRef.current;
+    const next = direction === "undo" ? undoDocument(old) : redoDocument(old);
+    if (next === old) return;
+    updateHistory(next);
+    invalidate();
+    reconcileSelection(next.present.project);
+    setDrawMode("select");
+    setContext(null);
+    setMessage(
+      direction === "undo"
+        ? "Undo · rerun analysis to refresh results"
+        : "Redo · rerun analysis to refresh results",
+    );
+  }
+  function replaceDocument(doc: ProjectDocument, message: string) {
+    updateHistory(createDocumentHistory(doc));
+    invalidate();
+    setSelection(null);
+    setDrawMode("select");
+    setContext(null);
+    setPage("nodes");
+    setMessage(message);
+  }
+  function confirmReplacement(action: string) {
+    return (
+      !isDirty(historyRef.current) ||
+      window.confirm(
+        action +
+          "? Unsaved project edits will be replaced. Save JSON first to keep them.",
+      )
+    );
+  }
   const caseIndex = project.cases.findIndex((c) => c.name === caseName);
   const activeCase = project.cases[caseIndex] || project.cases[0];
   const ndm = axes(project.dimensionality).length,
@@ -244,15 +365,23 @@ export default function App() {
   const selectedDrawSection = sectionNames.includes(drawSection)
     ? drawSection
     : sectionNames[0] || "";
-  const activeDrawMode = isPlanar && !running ? drawMode : "select";
+  const activeDrawMode = !running ? drawMode : "select";
+  const drawSettings = {
+    mode: activeDrawMode,
+    gridSpacing,
+    snapGrid,
+    snapEnds,
+    snapMid,
+    ortho,
+    dimension: (isPlanar ? 2 : 3) as 2 | 3,
+    plane: isPlanar ? ("XZ" as const) : workPlane,
+    offset: isPlanar ? 0 : planeOffset,
+  };
   useEffect(() => {
-    if (!isPlanar) setDrawMode("select");
-  }, [isPlanar]);
+    setDrawMode("select");
+  }, [project.dimensionality]);
   function changeDrawMode(mode: "select" | "node" | "beam") {
-    if (mode !== "select" && (!isPlanar || running)) {
-      fail("Direct drawing is available only for 2D frames.");
-      return;
-    }
+    if (mode !== "select" && running) return;
     if (mode === "beam" && !selectedDrawSection) {
       fail("Define an elastic section before drawing members.");
       return;
@@ -261,7 +390,9 @@ export default function App() {
     setError("");
     setMessage(
       mode === "node"
-        ? "Draw node · click a point in the XZ viewport"
+        ? "Draw node · click a point on the " +
+            drawSettings.plane +
+            " work plane"
         : mode === "beam"
           ? "Draw member · choose the start and end points"
           : "Select objects",
@@ -269,6 +400,13 @@ export default function App() {
   }
   function draw(start: DrawPoint, end?: DrawPoint) {
     try {
+      const plane = resolveWorkPlane(drawSettings);
+      if (
+        !plane ||
+        !isOnWorkPlane(start.coordinates, plane) ||
+        (end && !isOnWorkPlane(end.coordinates, plane))
+      )
+        throw Error("Drawing points must lie on the current work plane.");
       const next = applyDrawing(project, start, end, selectedDrawSection);
       if (next.project !== project) edit(next.project);
       setSelection(next.selection);
@@ -280,14 +418,22 @@ export default function App() {
     }
   }
 
-  function edit(p: Project) {
+  function edit(
+    p: Project,
+    settings?: Partial<AnalysisConfiguration>,
+    message = "Model edited · run analysis to refresh results",
+  ) {
     if (running) return;
-    invalidNumeric.current = false;
-    setProject(p);
-    setResult(null);
-    setStep(0);
-    setError("");
-    setMessage("Model edited · run analysis to refresh results");
+    const current = historyRef.current;
+    const next = commitDocument(
+      current,
+      makeDocument(p, { ...current.present.analysis, ...settings }),
+    );
+    if (next === current) return;
+    updateHistory(next);
+    invalidate();
+    reconcileSelection(p);
+    setMessage(message);
   }
   function numericError(message: string) {
     invalidNumeric.current = true;
@@ -339,86 +485,126 @@ export default function App() {
       }));
     } else if (kind === "beams") {
       p.beams = project.beams.map((b, j) => (j === i ? { ...b, name } : b));
+      p.cases = project.cases.map((c) =>
+        c.member_loads
+          ? {
+              ...c,
+              member_loads: c.member_loads.map((l) =>
+                l.member === old ? { ...l, member: name } : l,
+              ),
+            }
+          : c,
+      );
       if (selection?.kind === "element" && selection.name === old)
         setSelection({ kind: "element", name });
     } else {
       p.cases = project.cases.map((c, j) => (j === i ? { ...c, name } : c));
-      if (caseName === old) setCaseName(name);
     }
-    edit(p);
+    edit(
+      p,
+      kind === "cases" && caseName === old ? { caseName: name } : undefined,
+    );
   }
   function selectCase(name: string) {
-    if (running) return;
-    setCaseName(name);
-    setResult(null);
-    setStep(0);
-    setMessage("Load case selected");
-    setError("");
+    edit(
+      project,
+      { caseName: name },
+      "Load case selected · run analysis to refresh results",
+    );
   }
   function newProject() {
-    if (
-      !window.confirm(
-        "Create a new model? Unsaved edits in the current model will be replaced.",
-      )
-    )
-      return;
+    if (running || !confirmReplacement("Create a new model")) return;
     const p = makeExample();
     p.name = "Untitled model";
     p.nodes = [];
     p.beams = [];
     p.supports = [];
     p.cases = [{ name: "DEAD", loads: [] }];
-    edit(p);
-    setCaseName("DEAD");
-    setDrawMode("select");
-    setSelection(null);
-    setPage("nodes");
-    setMessage("New empty model");
+    replaceDocument(makeDocument(p), "New empty model");
   }
   function reset() {
-    setDrawMode("select");
-    const p = makeExample();
-    edit(p);
-    setCaseName("WIND");
-    setPage("nodes");
+    if (running || !confirmReplacement("Load the example model")) return;
+    replaceDocument(makeDocument(makeExample()), "Example loaded");
     setSelection({ kind: "node", name: "N2" });
-    setMessage("Example loaded");
   }
   function save() {
+    if (running) return;
     try {
-      validateProject(project);
+      const current = historyRef.current;
+      const json = serializeProjectFile(current.present);
+      const a = document.createElement("a"),
+        url = URL.createObjectURL(
+          new Blob([json], { type: "application/json" }),
+        );
+      a.href = url;
+      a.download =
+        (current.present.project.name.replace(/[^a-z0-9-]+/gi, "_") ||
+          "model") + ".osmg.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      updateHistory(markSaved(current));
+      setMessage("Model saved as JSON");
+      setError("");
     } catch (e) {
       fail(e);
-      return;
     }
-    const a = document.createElement("a");
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify(project, null, 2)], {
-        type: "application/json",
-      }),
-    );
-    a.href = url;
-    a.download =
-      (project.name.replace(/[^a-z0-9-]+/gi, "_") || "model") + ".osmg.json";
-    a.click();
-    URL.revokeObjectURL(url);
-    setMessage("Model saved as JSON");
+  }
+  function exportAnalysisRecord() {
+    if (!result || running) return;
+    try {
+      downloadText(
+        serializeAnalysisRecord(historyRef.current.present, result),
+        safeFileName(project.name) +
+          "_" +
+          safeFileName(result.case_name) +
+          ".osmg-analysis.json",
+        "application/json",
+      );
+      setMessage(
+        "Analysis record exported · request, native results and provenance",
+      );
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function exportResultCsv(kind: ResultKind) {
+    if (!result || running) return;
+    try {
+      downloadText(
+        resultCsv(historyRef.current.present, result, step, kind),
+        safeFileName(project.name) +
+          "_" +
+          safeFileName(result.case_name) +
+          "_step" +
+          (step + 1) +
+          "_" +
+          kind +
+          ".csv",
+        "text/csv;charset=utf-8",
+      );
+      setMessage("Result table exported with recorded-step and unit metadata");
+    } catch (e) {
+      fail(e);
+    }
   }
   async function load(file: File | undefined) {
-    setDrawMode("select");
-    if (!file) return;
+    if (!file || running) return;
     try {
-      const p: unknown = JSON.parse(await file.text());
-      validateProject(p);
-      edit(p);
-      setCaseName(p.cases[0].name);
-      setSelection(null);
-      setPage("nodes");
-      setMessage("Model opened");
+      if (file.size > 20 * 1024 * 1024)
+        throw Error("Project file exceeds the 20 MiB Studio limit.");
+      const decoded = parseProjectFile(await file.text());
+      if (!confirmReplacement("Open the selected project")) return;
+      replaceDocument(
+        decoded.document,
+        decoded.migrated
+          ? "Legacy model opened · save to upgrade to version 1"
+          : "Model opened",
+      );
     } catch (e) {
       fail(e);
+    } finally {
+      if (fileInput.current) fileInput.current.value = "";
     }
-    if (fileInput.current) fileInput.current.value = "";
   }
   async function analyze() {
     if (invalidNumeric.current) {
@@ -436,7 +622,7 @@ export default function App() {
         throw Error("Choose 1–100 static load steps.");
       setDrawMode("select");
       setRunning(true);
-      const original = project;
+      const original = historyRef.current.present;
       const response = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -469,7 +655,8 @@ export default function App() {
         );
       }
       if (!isResult(payload)) throw Error("Invalid analysis result schema.");
-      if (projectRef.current !== original)
+      validateAnalysisResponse(original, payload);
+      if (historyRef.current.present !== original)
         throw Error("Model changed while running; rerun analysis.");
       setResult(payload);
       setStep(payload.steps.length - 1);
@@ -517,11 +704,20 @@ export default function App() {
         ...project,
         nodes: project.nodes.filter((n) => n.name !== s.name),
       });
-    } else
+    } else {
+      if (
+        project.cases.some((c) =>
+          c.member_loads?.some((l) => l.member === s.name),
+        )
+      ) {
+        fail("Remove distributed loads referencing this member first.");
+        return;
+      }
       edit({
         ...project,
         beams: project.beams.filter((b) => b.name !== s.name),
       });
+    }
     setSelection(null);
   }
   function assignSupport(node: string) {
@@ -543,6 +739,44 @@ export default function App() {
         }),
       });
     setPage("loads");
+  }
+  function addMemberLoad(member?: string) {
+    if (!activeCase) return;
+    const target =
+      member ??
+      (selection?.kind === "element" ? selection.name : project.beams[0]?.name);
+    if (!target || !project.beams.some((b) => b.name === target)) {
+      fail("Create or select a member before assigning a distributed load.");
+      return;
+    }
+    const newLoad: MemberLoad = {
+      member: target,
+      coordinate_system: "global",
+      values: Array(ndm).fill(0),
+    };
+    edit({
+      ...project,
+      cases: updateAt(project.cases, caseIndex, {
+        ...activeCase,
+        member_loads: [...(activeCase.member_loads ?? []), newLoad],
+      }),
+    });
+    setSelection({ kind: "element", name: target });
+    setPage("loads");
+  }
+  function assignMemberLoad(member: string) {
+    if (!activeCase?.member_loads?.some((l) => l.member === member))
+      addMemberLoad(member);
+    else setPage("loads");
+  }
+  function patchMemberLoads(loads: MemberLoad[]) {
+    edit({
+      ...project,
+      cases: updateAt(project.cases, caseIndex, {
+        ...activeCase,
+        member_loads: loads,
+      }),
+    });
   }
   function editObject(s: Selection) {
     choose(s);
@@ -626,8 +860,10 @@ export default function App() {
       "CASE",
       project.cases.map((c) => c.name),
     );
-    edit({ ...project, cases: [...project.cases, { name, loads: [] }] });
-    setCaseName(name);
+    edit(
+      { ...project, cases: [...project.cases, { name, loads: [] }] },
+      { caseName: name },
+    );
   };
   const addLoad = () => {
     if (!activeCase) {
@@ -831,10 +1067,7 @@ export default function App() {
               <td>
                 <Delete
                   label={b.name}
-                  action={() => {
-                    edit({ ...project, beams: removeAt(project.beams, i) });
-                    setSelection(null);
-                  }}
+                  action={() => deleteObject({ kind: "element", name: b.name })}
                 />
               </td>
             </tr>
@@ -929,8 +1162,7 @@ export default function App() {
                   disabled={project.cases.length === 1}
                   onClick={() => {
                     const cases = removeAt(project.cases, caseIndex);
-                    edit({ ...project, cases });
-                    setCaseName(cases[0].name);
+                    edit({ ...project, cases }, { caseName: cases[0].name });
                   }}
                 >
                   Delete case
@@ -1004,6 +1236,84 @@ export default function App() {
                   </tr>
                 ))}
               </Table>
+              <div className="member-load-heading">
+                <div>
+                  <strong>Uniform member loads</strong>
+                  <span>Global force per unit length · additive rows</span>
+                </div>
+                <button className="add" onClick={() => addMemberLoad()}>
+                  + Uniform member load
+                </button>
+              </div>
+              <p className="table-note">
+                Global coordinates{" "}
+                {project.dimensionality === "2D Frame"
+                  ? "X, Z (Z is native OpenSees y)"
+                  : "X, Y, Z"}
+                . Values are signed force/length, not total force. Member loads
+                are listed here; viewport arrows currently show nodal loads
+                only.
+              </p>
+              <Table
+                heads={[
+                  "Member",
+                  ...axes(project.dimensionality).map((axis) => "w" + axis),
+                  "",
+                ]}
+              >
+                {(activeCase.member_loads ?? []).map((l, i) => (
+                  <tr key={i}>
+                    <td>
+                      <Dropdown
+                        label={"Member load " + (i + 1) + " member"}
+                        value={l.member}
+                        options={project.beams.map((b) => b.name)}
+                        onChange={(member) =>
+                          patchMemberLoads(
+                            updateAt(activeCase.member_loads ?? [], i, {
+                              ...l,
+                              member,
+                            }),
+                          )
+                        }
+                      />
+                    </td>
+                    {l.values.map((v, j) => (
+                      <td key={j}>
+                        <Numeric
+                          label={
+                            l.member +
+                            " UDL " +
+                            axes(project.dimensionality)[j] +
+                            " row " +
+                            (i + 1)
+                          }
+                          value={v}
+                          onInvalid={numericError}
+                          onChange={(x) =>
+                            patchMemberLoads(
+                              updateAt(activeCase.member_loads ?? [], i, {
+                                ...l,
+                                values: updateAt(l.values, j, x),
+                              }),
+                            )
+                          }
+                        />
+                      </td>
+                    ))}
+                    <td>
+                      <Delete
+                        label={"member load " + (i + 1)}
+                        action={() =>
+                          patchMemberLoads(
+                            removeAt(activeCase.member_loads ?? [], i),
+                          )
+                        }
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </Table>
             </>
           )}
         </>
@@ -1021,9 +1331,13 @@ export default function App() {
     return (
       <ResultsTable
         project={project}
+        result={result!}
         step={activeStep}
-        onSelect={(name) => setSelection({ kind: "node", name })}
-        selected={selection?.name}
+        stepIndex={step}
+        onSelect={setSelection}
+        selected={selection}
+        onExportCsv={exportResultCsv}
+        onExportRecord={exportAnalysisRecord}
       />
     );
   }
@@ -1052,11 +1366,32 @@ export default function App() {
           },
         ],
         [{ label: "Load example", onClick: reset, disabled: running }],
+        [
+          {
+            label: "Export analysis record JSON",
+            onClick: exportAnalysisRecord,
+            disabled: running || !result,
+          },
+        ],
       ],
     },
     {
       label: "Edit",
       groups: [
+        [
+          {
+            label: "Undo",
+            onClick: () => historyMove("undo"),
+            disabled: running || !history.past.length,
+            shortcut: "Ctrl+Z",
+          },
+          {
+            label: "Redo",
+            onClick: () => historyMove("redo"),
+            disabled: running || !history.future.length,
+            shortcut: "Ctrl+Y",
+          },
+        ],
         [
           {
             label: "Edit selected object",
@@ -1095,13 +1430,13 @@ export default function App() {
           {
             label: "Draw node",
             onClick: () => changeDrawMode("node"),
-            disabled: !isPlanar || running,
+            disabled: running,
             checked: activeDrawMode === "node",
           },
           {
             label: "Draw member",
             onClick: () => changeDrawMode("beam"),
-            disabled: !isPlanar || running,
+            disabled: running,
             checked: activeDrawMode === "beam",
           },
         ],
@@ -1143,6 +1478,12 @@ export default function App() {
             onClick: () =>
               selection?.kind === "node" && assignLoad(selection.name),
             disabled: selection?.kind !== "node" || running,
+          },
+          {
+            label: "Global UDL to selected member",
+            onClick: () =>
+              selection?.kind === "element" && assignMemberLoad(selection.name),
+            disabled: selection?.kind !== "element" || running,
           },
         ],
       ],
@@ -1198,25 +1539,21 @@ export default function App() {
             label: "Grid snap",
             onClick: () => setSnapGrid((v) => !v),
             checked: snapGrid,
-            disabled: !isPlanar,
           },
           {
             label: "Endpoint snap",
             onClick: () => setSnapEnds((v) => !v),
             checked: snapEnds,
-            disabled: !isPlanar,
           },
           {
             label: "Midpoint snap",
             onClick: () => setSnapMid((v) => !v),
             checked: snapMid,
-            disabled: !isPlanar,
           },
           {
             label: "Orthogonal drawing",
             onClick: () => setOrtho((v) => !v),
             checked: ortho,
-            disabled: !isPlanar,
           },
         ],
       ],
@@ -1236,13 +1573,41 @@ export default function App() {
           <Text
             label="Model name"
             value={project.name}
-            onChange={(name) => edit({ ...project, name })}
+            onChange={(name) =>
+              name
+                ? edit({ ...project, name })
+                : fail("Model name cannot be empty.")
+            }
           />
           <span>
             {project.dimensionality} · {project.units}
+            <span
+              className={dirty ? "dirty-state dirty" : "dirty-state"}
+              aria-label="Project save state"
+            >
+              {dirty ? "● Unsaved changes" : "No unsaved changes"}
+            </span>
           </span>
         </div>
         <div className="top-actions">
+          <button
+            className="history-action"
+            aria-label="Undo model edit"
+            title="Undo (Ctrl+Z)"
+            onClick={() => historyMove("undo")}
+            disabled={running || !history.past.length}
+          >
+            ↶
+          </button>
+          <button
+            className="history-action"
+            aria-label="Redo model edit"
+            title="Redo (Ctrl+Y)"
+            onClick={() => historyMove("redo")}
+            disabled={running || !history.future.length}
+          >
+            ↷
+          </button>
           <button onClick={reset} disabled={running}>
             Example
           </button>
@@ -1297,7 +1662,11 @@ export default function App() {
           <Text
             label="Unit system"
             value={project.units}
-            onChange={(units) => edit({ ...project, units })}
+            onChange={(units) =>
+              units
+                ? edit({ ...project, units })
+                : fail("Unit system cannot be empty.")
+            }
           />
         </label>
         <span className="separator" />
@@ -1318,10 +1687,17 @@ export default function App() {
             value={steps}
             onChange={(x) => {
               if (!running) {
-                invalidNumeric.current = false;
-                setSteps(x);
-                setResult(null);
-                setMessage("Analysis steps changed · rerun analysis");
+                if (!Number.isInteger(x) || x < 1 || x > 100) {
+                  numericError(
+                    "Static load steps must be an integer from 1 to 100. Previous value retained.",
+                  );
+                  return;
+                }
+                edit(
+                  project,
+                  { steps: x },
+                  "Analysis steps changed · rerun analysis",
+                );
               }
             }}
           />
@@ -1427,85 +1803,101 @@ export default function App() {
               </button>
               <button
                 aria-pressed={activeDrawMode === "node"}
-                disabled={!isPlanar || running}
+                disabled={running}
                 onClick={() => changeDrawMode("node")}
               >
                 ⊙ Node
               </button>
               <button
                 aria-pressed={activeDrawMode === "beam"}
-                disabled={!isPlanar || running}
+                disabled={running}
                 onClick={() => changeDrawMode("beam")}
               >
                 ╱ Member
               </button>
             </div>
-            {isPlanar ? (
-              <>
-                <label>
-                  Grid{" "}
-                  <Numeric
-                    label="Drawing grid spacing"
-                    value={gridSpacing}
-                    onInvalid={numericError}
-                    onChange={(x) => {
-                      if (x <= 0) {
-                        numericError("Grid spacing must be positive.");
-                        return;
-                      }
-                      setGridSpacing(x);
-                      invalidNumeric.current = false;
-                    }}
-                  />
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={snapGrid}
-                    onChange={(e) => setSnapGrid(e.target.checked)}
-                  />{" "}
-                  Grid snap
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={snapEnds}
-                    onChange={(e) => setSnapEnds(e.target.checked)}
-                  />{" "}
-                  Ends
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={snapMid}
-                    onChange={(e) => setSnapMid(e.target.checked)}
-                  />{" "}
-                  Midpoints
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={ortho}
-                    onChange={(e) => setOrtho(e.target.checked)}
-                  />{" "}
-                  Ortho
-                </label>
-                <label>
-                  Section{" "}
-                  <Dropdown
-                    label="Drawing section"
-                    value={selectedDrawSection}
-                    options={sectionNames}
-                    onChange={setDrawSection}
-                  />
-                </label>
-              </>
-            ) : (
-              <span className="draw-note">
-                Direct drawing: 2D XZ only. Edit 3D model geometry in the
-                tables.
-              </span>
-            )}
+            <>
+              {!isPlanar && (
+                <>
+                  <label>
+                    Plane{" "}
+                    <Dropdown
+                      label="Drawing work plane"
+                      value={workPlane}
+                      options={["XY", "XZ", "YZ"]}
+                      onChange={(v) => setWorkPlane(v as WorkPlaneName)}
+                    />
+                  </label>
+                  <label>
+                    {workPlane === "XY" ? "Z" : workPlane === "XZ" ? "Y" : "X"}{" "}
+                    offset{" "}
+                    <Numeric
+                      label="Work plane offset"
+                      value={planeOffset}
+                      onInvalid={numericError}
+                      onChange={setPlaneOffset}
+                    />
+                  </label>
+                </>
+              )}
+              <label>
+                Grid{" "}
+                <Numeric
+                  label="Drawing grid spacing"
+                  value={gridSpacing}
+                  onInvalid={numericError}
+                  onChange={(x) => {
+                    if (x <= 0) {
+                      numericError("Grid spacing must be positive.");
+                      return;
+                    }
+                    setGridSpacing(x);
+                    invalidNumeric.current = false;
+                  }}
+                />
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={snapGrid}
+                  onChange={(e) => setSnapGrid(e.target.checked)}
+                />{" "}
+                Grid snap
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={snapEnds}
+                  onChange={(e) => setSnapEnds(e.target.checked)}
+                />{" "}
+                Ends
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={snapMid}
+                  onChange={(e) => setSnapMid(e.target.checked)}
+                />{" "}
+                Midpoints
+              </label>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={ortho}
+                  onChange={(e) => setOrtho(e.target.checked)}
+                />{" "}
+                Ortho
+              </label>
+              <label>
+                Section{" "}
+                <Dropdown
+                  label="Drawing section"
+                  value={selectedDrawSection}
+                  options={sectionNames}
+                  onChange={setDrawSection}
+                />
+              </label>
+            </>
           </div>
           <section className="viewport">
             <Viewport
@@ -1521,14 +1913,7 @@ export default function App() {
                 showDeformed && !!result && activeDrawMode === "select"
               }
               showNodes={showNodes}
-              draw={{
-                mode: activeDrawMode,
-                gridSpacing,
-                snapGrid,
-                snapEnds,
-                snapMid,
-                ortho,
-              }}
+              draw={drawSettings}
               onDrawNode={(point) => draw(point)}
               onDrawMember={(start, end) => draw(start, end)}
             />
@@ -1659,7 +2044,23 @@ export default function App() {
               </button>
             </>
           )}
-          {result && context.selection.kind === "node" && (
+          {context.selection.kind === "element" && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                assignMemberLoad(context.selection.name);
+                setContext(null);
+              }}
+            >
+              ↓{" "}
+              {activeCase?.member_loads?.some(
+                (l) => l.member === context.selection.name,
+              )
+                ? "Edit global UDL"
+                : "Assign global UDL"}
+            </button>
+          )}
+          {result && (
             <button
               role="menuitem"
               onClick={() => {
@@ -1692,11 +2093,13 @@ export default function App() {
               const i = project.cases.findIndex((c) => c.name === originalName);
               if (i >= 0) rename("cases", i, name);
             } else {
-              edit({
-                ...project,
-                cases: [...project.cases, { name, loads: [] }],
-              });
-              setCaseName(name);
+              edit(
+                {
+                  ...project,
+                  cases: [...project.cases, { name, loads: [] }],
+                },
+                { caseName: name },
+              );
             }
             setDialog(null);
             setPage("loads");
@@ -1711,11 +2114,11 @@ export default function App() {
           onCancel={() => setDialog(null)}
           onCommit={({ caseName: nextCase, steps: nextSteps }) => {
             if (nextCase !== caseName || nextSteps !== steps) {
-              setCaseName(nextCase);
-              setSteps(nextSteps);
-              setResult(null);
-              setStep(0);
-              setMessage("Analysis options updated");
+              edit(
+                project,
+                { caseName: nextCase, steps: nextSteps },
+                "Analysis options updated",
+              );
             }
             setDialog(null);
           }}
@@ -1753,56 +2156,153 @@ export default function App() {
 
 function ResultsTable({
   project,
+  result,
   step,
+  stepIndex,
   onSelect,
   selected,
+  onExportCsv,
+  onExportRecord,
 }: {
   project: Project;
+  result: Result;
   step: Result["steps"][number];
-  onSelect: (n: string) => void;
-  selected?: string;
+  stepIndex: number;
+  onSelect: (s: Selection) => void;
+  selected: Selection | null;
+  onExportCsv: (kind: ResultKind) => void;
+  onExportRecord: () => void;
 }) {
-  const [kind, setKind] = useState<"displacements" | "reactions">(
-    "displacements",
-  );
-  const heads =
-    kind === "displacements"
-      ? dofLabels(project.dimensionality)
-      : loadLabels(project.dimensionality);
-  const data = step[kind];
+  const [kind, setKind] = useState<ResultKind>("displacements");
+  const hasMember =
+    !!step.member_forces && Object.keys(step.member_forces).length > 0;
+  const activeKind =
+    kind === "member_forces" && !hasMember ? "displacements" : kind;
+  const components = forceComponents(project.dimensionality),
+    heads =
+      activeKind === "displacements"
+        ? dofLabels(project.dimensionality)
+        : loadLabels(project.dimensionality);
+  const provenance = result.provenance;
   return (
     <>
       <div className="result-tabs">
         <button
-          className={kind === "displacements" ? "active" : ""}
+          className={activeKind === "displacements" ? "active" : ""}
           onClick={() => setKind("displacements")}
         >
           Displacements
         </button>
         <button
-          className={kind === "reactions" ? "active" : ""}
+          className={activeKind === "reactions" ? "active" : ""}
           onClick={() => setKind("reactions")}
         >
           Reactions
         </button>
-        <span>{project.units} · unscaled</span>
+        <button
+          className={activeKind === "member_forces" ? "active" : ""}
+          disabled={!hasMember}
+          onClick={() => setKind("member_forces")}
+          title={
+            hasMember
+              ? "Native local member-end resisting actions"
+              : "Member-end actions not recorded"
+          }
+        >
+          Member end actions
+        </button>
+        <span>{result.unit_system} · unscaled</span>
+        <button
+          className="result-export"
+          onClick={() => onExportCsv(activeKind)}
+        >
+          Export CSV
+        </button>
+        <button onClick={onExportRecord}>Analysis JSON</button>
       </div>
-      <Table heads={["Node", ...heads]}>
-        {Object.entries(data).map(([name, values]) => (
-          <tr
-            key={name}
-            onClick={() => onSelect(name)}
-            className={selected === name ? "selected" : ""}
-          >
-            <td>{name}</td>
-            {values.map((v, i) => (
-              <td key={i} className="result-number">
-                {fmt(v)}
-              </td>
-            ))}
-          </tr>
-        ))}
-      </Table>
+      <div className="result-convention">
+        {result.case_name} · recorded step {stepIndex + 1} ·{" "}
+        {resultConvention[activeKind]}
+      </div>
+      {activeKind === "member_forces" ? (
+        <Table heads={["Member", "End", ...components]}>
+          {Object.entries(step.member_forces ?? {}).flatMap(([name, actions]) =>
+            (["i", "j"] as const).map((end) => (
+              <tr
+                key={name + end}
+                onClick={() => onSelect({ kind: "element", name })}
+                className={
+                  selected?.kind === "element" && selected.name === name
+                    ? "selected"
+                    : ""
+                }
+              >
+                <td>{name}</td>
+                <td>{end}</td>
+                {components.map((key) => (
+                  <td key={key} className="result-number">
+                    {fmt(actions[end][key])}
+                  </td>
+                ))}
+              </tr>
+            )),
+          )}
+        </Table>
+      ) : (
+        <Table heads={["Node", ...heads]}>
+          {Object.entries(step[activeKind]).map(([name, values]) => (
+            <tr
+              key={name}
+              onClick={() => onSelect({ kind: "node", name })}
+              className={
+                selected?.kind === "node" && selected.name === name
+                  ? "selected"
+                  : ""
+              }
+            >
+              <td>{name}</td>
+              {values.map((v, i) => (
+                <td key={i} className="result-number">
+                  {fmt(v)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </Table>
+      )}
+      {provenance ? (
+        <details className="provenance">
+          <summary>
+            Analysis provenance · {provenance.solver_version} ·{" "}
+            {provenance.status}
+          </summary>
+          <dl>
+            <dt>Run ID</dt>
+            <dd>{provenance.run_id}</dd>
+            <dt>Input SHA-256</dt>
+            <dd>{provenance.input_sha256}</dd>
+            <dt>Topology SHA-256</dt>
+            <dd>{provenance.topology_sha256}</dd>
+            <dt>Started UTC</dt>
+            <dd>{provenance.started_utc}</dd>
+            <dt>Finished UTC</dt>
+            <dd>{provenance.finished_utc}</dd>
+            <dt>Completed steps</dt>
+            <dd>{provenance.completed_steps}</dd>
+            <dt>Final load factor</dt>
+            <dd>{provenance.final_load_factor}</dd>
+          </dl>
+          <pre>{JSON.stringify(provenance.analysis_settings, null, 2)}</pre>
+          <p>
+            Native solve provenance records analysis execution; it is not
+            evidence of design/code compliance.
+          </p>
+        </details>
+      ) : (
+        <p className="table-note">
+          Solver provenance not provided by this backend version.
+        </p>
+      )}
     </>
   );
 }
@@ -1827,6 +2327,7 @@ function Inspector({
   if (selection.kind === "element") {
     const member = project.beams.find((b) => b.name === selection.name);
     if (!member) return <div className="empty">Object not found</div>;
+    const actions = result?.steps[step]?.member_forces?.[member.name];
     return (
       <>
         <h2>{member.name}</h2>
@@ -1839,6 +2340,27 @@ function Inspector({
           <dt>Section</dt>
           <dd>{member.section}</dd>
         </dl>
+        {actions && (
+          <>
+            <h3>Local end actions</h3>
+            <p>Native resisting actions, not section-force signs.</p>
+            {(["i", "j"] as const).map((end) => (
+              <div key={end}>
+                <h3>
+                  End {end} · {end === "i" ? member.start : member.end}
+                </h3>
+                <dl>
+                  {forceComponents(project.dimensionality).map((key) => (
+                    <div key={key}>
+                      <dt>{key}</dt>
+                      <dd>{fmt(actions[end][key])}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            ))}
+          </>
+        )}
       </>
     );
   }

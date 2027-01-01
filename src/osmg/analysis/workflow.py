@@ -18,9 +18,11 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import pandas as pd
 
-from osmg.analysis.recorders import NodeRecorder
+from osmg.analysis.frame_results import frame_end_actions, frame_local_force_recorder
+from osmg.analysis.recorders import ElementRecorder, NodeRecorder
 from osmg.analysis.solver import Analysis, AnalysisSettings
-from osmg.core.common import NDF
+from osmg.core.common import NDF, NDM
+from osmg.core.osmg_collections import BeamColumnAssembly
 
 if TYPE_CHECKING:
     from osmg.analysis.load_case import LoadCaseRegistry, StaticLoadCase
@@ -34,6 +36,8 @@ class StaticCaseOptions:
 
     num_steps: int = 1
     settings: AnalysisSettings = field(default_factory=AnalysisSettings)
+    # Optional native localForce recording for active supported frame elements.
+    record_frame_end_actions: bool = False
 
 
 @dataclass(frozen=True)
@@ -291,21 +295,34 @@ def _validate_case(
         reserved_files.update(
             {'node_displacements', 'node_reactions', 'basic_forces'}
         )
+    if options.record_frame_end_actions:
+        reserved_files.add('frame_end_actions')
+        if any(
+            request.name.casefold() == 'frame_end_actions' for request in requests
+        ):
+            msg = 'The recorder name frame_end_actions is reserved for native frame end actions.'
+            raise ValueError(msg)
     if options.settings.log_file_name.casefold() in reserved_files:
         msg = 'The log file name conflicts with a manifest or recorder.'
         raise ValueError(msg)
-    if not requests and options.settings.disable_default_recorders:
+    if (
+        not requests
+        and options.settings.disable_default_recorders
+        and not options.record_frame_end_actions
+    ):
         msg = 'Request at least one recorder when default recorders are disabled.'
         raise ValueError(msg)
     ndf = NDF[model.dimensionality]
     active_nodes = set(model.get_all_nodes(options.settings.ignore_by_tag))
     _validate_node_inputs(load_case, options, ndf, active_nodes)
+    ndm = NDM[model.dimensionality]
     for uid, vector in load_case.load_registry.component_udl.items():
         if (
-            uid not in model.components
+            not isinstance(model.components.get(uid), BeamColumnAssembly)
+            or len(vector) != ndm
             or not np.isfinite(np.asarray(vector, dtype=float)).all()
         ):
-            msg = f'Invalid distributed load on component {uid}.'
+            msg = f'Invalid distributed load on component {uid}; expected a beam and {ndm} finite global force-per-length values.'
             raise ValueError(msg)
     _validate_requests(requests, ndf, active_nodes)
 
@@ -352,6 +369,19 @@ def _validated_node_data(recorder: NodeRecorder) -> pd.DataFrame:
     return data
 
 
+def _validate_frame_data(recorder: Recorder, num_steps: int) -> None:
+    if not isinstance(recorder, ElementRecorder):
+        msg = 'Expected native frame force recorder.'
+        raise TypeError(msg)
+    end_data = frame_end_actions(recorder)
+    factors = np.arange(1, num_steps + 1) / num_steps
+    if len(end_data) != num_steps or not np.allclose(
+        end_data.index.to_numpy(dtype=float), factors, rtol=0.0, atol=1e-8
+    ):
+        msg = 'Frame end actions lack one or more converged load steps.'
+        raise RuntimeError(msg)
+
+
 def _recorder_info(recorder: Recorder, directory: Path) -> dict[str, object]:
     file_path = directory / recorder.file_name
     info: dict[str, object] = {
@@ -365,6 +395,15 @@ def _recorder_info(recorder: Recorder, directory: Path) -> dict[str, object]:
                 'nodes': list(recorder.nodes),
                 'dofs': list(recorder.dofs),
                 'response': recorder.response_type,
+                'output_time': recorder.output_time,
+            }
+        )
+    elif isinstance(recorder, ElementRecorder):
+        info.update(
+            {
+                'elements': list(recorder.elements),
+                'element_arguments': list(recorder.element_arguments),
+                'response_components': recorder.response_components,
                 'output_time': recorder.output_time,
             }
         )
@@ -395,6 +434,10 @@ def _run_case(
             number_of_significant_digits=12,
             output_time=True,
         )
+    if options.record_frame_end_actions:
+        analysis.recorders['frame_end_actions'] = frame_local_force_recorder(
+            model, ignore_by_tag=settings.ignore_by_tag
+        )
     manifest: dict[str, object] = {
         'schema_version': 1,
         'case_name': case.name,
@@ -412,6 +455,7 @@ def _run_case(
             'ignore_by_tag': sorted(settings.ignore_by_tag),
             'restrict_dof': settings.restrict_dof,
             'disable_default_recorders': settings.disable_default_recorders,
+            'record_frame_end_actions': options.record_frame_end_actions,
             'test': ['EnergyIncr', 1e-8, 20, 3],
             'algorithm': 'KrylovNewton',
             'integrator': ['LoadControl', 1 / options.num_steps],
@@ -425,6 +469,10 @@ def _run_case(
         for recorder in analysis.recorders.values():
             if isinstance(recorder, NodeRecorder):
                 _validated_node_data(recorder)
+        if options.record_frame_end_actions:
+            _validate_frame_data(
+                analysis.recorders['frame_end_actions'], options.num_steps
+            )
     except Exception as exc:  # noqa: BLE001
         # Failures belong to this case, not to the next independent domain.
         case.status = 'failed'

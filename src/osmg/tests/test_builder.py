@@ -33,6 +33,15 @@ def test_named_model_and_cases() -> None:
     builder.nodal_load('First', top, 0.0, -3.0, 5.0)
     assert first.load_registry.nodal_loads[top.uid] == (1.0, -5.0, 5.0)
     assert not second.load_registry.nodal_loads
+    builder.member_udl('First', 'Column', 1.0, -2.0)
+    assert builder.member_udl('First', assembly, 0.0, -3.0) == (1.0, -5.0)
+    assert first.load_registry.component_udl[assembly.uid] == (1.0, -5.0)
+    assert not second.load_registry.component_udl
+    with pytest.raises(ValueError, match='2 global distributed'):
+        builder.member_udl('First', 'Column', 1.0, 2.0, 3.0)
+    with pytest.raises(ValueError, match='finite'):
+        builder.member_udl('First', 'Column', 1.0, float('inf'))
+    assert first.load_registry.component_udl[assembly.uid] == (1.0, -5.0)
     assert builder.load_cases.model is builder.model
 
 

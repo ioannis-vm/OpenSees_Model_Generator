@@ -9,7 +9,9 @@ import numpy as np
 import pytest
 
 from osmg.analysis.common import PointLoad
+from osmg.analysis.frame_results import frame_end_actions
 from osmg.analysis.load_case import LoadCaseRegistry
+from osmg.analysis.recorders import ElementRecorder
 from osmg.analysis.solver import AnalysisRegistry, AnalysisSettings, ops
 from osmg.analysis.supports import FixedSupport
 from osmg.analysis.workflow import (
@@ -254,3 +256,42 @@ def test_explicit_node_recorders_without_defaults(tmp_path: Path) -> None:
     assert manifest['recorders']['tip']['response'] == 'disp'
     assert manifest['final_load_factor'] == pytest.approx(1.0)
     assert set(manifest['recorders']) == {'tip'}
+
+
+def test_native_frame_end_actions_in_manifest(tmp_path: Path) -> None:
+    cases, _, _ = _cantilever()
+    registry = AnalysisRegistry(cases)
+    result = registry.run_static_batch(
+        {
+            'WIND': StaticCaseOptions(
+                num_steps=3,
+                settings=AnalysisSettings(disable_default_recorders=True),
+                record_frame_end_actions=True,
+            ),
+        },
+        results_directory=tmp_path,
+        unit_system='N-m',
+    )
+    outcome = result.cases['WIND']
+    assert outcome.status == 'succeeded'
+    assert outcome.analysis is not None
+    recorder = outcome.analysis.recorders['frame_end_actions']
+    assert isinstance(recorder, ElementRecorder)
+    data = frame_end_actions(recorder)
+    uid = recorder.elements[0]
+    final = data.iloc[-1]
+    assert final.loc[uid, 'i', 'Fy'] == pytest.approx(3000.0)
+    assert final.loc[uid, 'i', 'Mz'] == pytest.approx(9000.0)
+    assert final.loc[uid, 'j', 'Fy'] == pytest.approx(-3000.0)
+    manifest = json.loads(outcome.manifest_path.read_text(encoding='utf-8'))
+    assert manifest['analysis_settings']['record_frame_end_actions'] is True
+    recorded = manifest['recorders']['frame_end_actions']
+    assert recorded['element_arguments'] == ['localForce']
+    assert recorded['response_components'][str(uid)] == [
+        'i_Fx',
+        'i_Fy',
+        'i_Mz',
+        'j_Fx',
+        'j_Fy',
+        'j_Mz',
+    ]

@@ -17,7 +17,11 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
 
-from osmg.app.schemas import AnalyzeRequest, AnalyzeResponse
+from osmg.app.schemas import (
+    AnalyzeRequest,
+    AnalyzeResponse,
+    canonical_analyze_input_json,
+)
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -122,7 +126,9 @@ def _solve(request: AnalyzeRequest) -> AnalyzeResponse:
         with tempfile.TemporaryDirectory(prefix='osmg-solve-') as temporary:
             root = Path(temporary)
             input_file, output_file = root / 'model.json', root / 'result.json'
-            input_file.write_text(request.model_dump_json(), encoding='utf-8')
+            input_file.write_text(
+                canonical_analyze_input_json(request), encoding='utf-8'
+            )
             try:
                 # All command arguments are fixed code or private temporary
                 # paths; no request data is interpreted as a shell argument.

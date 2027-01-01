@@ -9,12 +9,12 @@ from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
-from osmg.analysis.common import PointLoad
+from osmg.analysis.common import UDL, PointLoad
 from osmg.analysis.load_case import LoadCaseRegistry
 from osmg.analysis.supports import FixedSupport
 from osmg.core.common import NDF, NDM, THREE_DIMENSIONAL, TWO_DIMENSIONAL
 from osmg.core.model import Model2D, Model3D
-from osmg.core.osmg_collections import ComponentAssembly
+from osmg.core.osmg_collections import BeamColumnAssembly, ComponentAssembly
 from osmg.creators.component import BarCreator, BeamColumnCreator
 from osmg.model_objects.element import GenericElement
 from osmg.model_objects.node import Node
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from osmg.analysis.load_case import StaticLoadCase
-    from osmg.core.osmg_collections import BarAssembly, BeamColumnAssembly
+    from osmg.core.osmg_collections import BarAssembly
     from osmg.model_objects.element import Element
 
 Dimensionality = Literal['2D Truss', '2D Frame', '3D Truss', '3D Frame']
@@ -422,4 +422,43 @@ class ModelBuilder:
             for old, new in zip(previous, values, strict=True)
         )
         loads[obj.uid] = load
+        return load
+
+    def member_udl(
+        self, case_name: str, member: str | BeamColumnAssembly, *values: float
+    ) -> UDL:
+        """Add a uniform distributed beam load in GLOBAL model axes.
+
+        Values are signed forces per unit of member length: (wx, wy) in
+        2D and (wx, wy, wz) in 3D. OSMG rotates these into the element's
+        local axes for the native beamUniform command. Local-axis values
+        must be converted explicitly before using this method. Multiple
+        calls on the same member and case add the global load vectors.
+
+        Raises:
+            ValueError: Incompatible member or load vector.
+            KeyError: Unknown load case or member name.
+        """
+        if case_name not in self.load_cases.static:
+            msg = f'Unknown static load case: {case_name!r}.'
+            raise KeyError(msg)
+        assembly = self.members[member] if isinstance(member, str) else member
+        if (
+            not isinstance(assembly, BeamColumnAssembly)
+            or self.model.components.get(assembly.uid) is not assembly
+        ):
+            msg = 'Uniform distributed loads require a beam member of this model.'
+            raise ValueError(msg)
+
+        ndm = NDM[self.model.dimensionality]
+        if len(values) != ndm:
+            msg = f'Expected {ndm} global distributed load values (force/length).'
+            raise ValueError(msg)
+        loads = self.load_cases.static[case_name].load_registry.component_udl
+        previous = loads.get(assembly.uid, UDL((0.0,) * ndm))
+        load = UDL(
+            _finite(old + _finite(new, 'Distributed load'), 'Total distributed load')
+            for old, new in zip(previous, values, strict=True)
+        )
+        loads[assembly.uid] = load
         return load
