@@ -26,7 +26,6 @@ def rotation_matrix_2d(ang: float) -> numpy_array:
                [ 1.000000e+00,  6.123234e-17]])
 
     Raises:
-    ------
         TypeError: If `ang` is not a float.
 
     """
@@ -179,7 +178,6 @@ def local_axes_from_points_and_angle(
 
     Raises:
         ValueError: If the input points do not have the same dimension.
-        ValueError: If a vertical element in 3D is defined upside down.
         ValueError: If the coordinates are not 2D or 3D.
 
     Example:
@@ -204,7 +202,7 @@ def local_axes_from_points_and_angle(
     # Determine 2D or 3D
     dim = point_i.shape[0]
     if dim == TWO_DIMENSIONAL:
-        assert ang == 0.00, 'Angle should be 0.00 in 2D cases.'
+        assert not ang, 'Angle should be 0.00 in 2D cases.'
         return _local_axes_2d(point_i, point_j)
     if dim == THREE_DIMENSIONAL:
         return _local_axes_3d(point_i, point_j, ang)
@@ -226,7 +224,6 @@ def _local_axes_2d(
     Args:
         point_i (numpy_array): The start point of the element.
         point_j (numpy_array): The end point of the element.
-        ang (float): Rotation angle (not used in the 2D case).
 
     Returns:
         tuple[numpy_array, None, numpy_array]: A tuple containing:
@@ -261,7 +258,10 @@ def _local_axes_3d(
     In the 3D case, the local coordinate system consists of the x-axis,
     y-axis, and z-axis. The function accounts for special cases such as
     vertical elements and applies the specified rotation angle around
-    the x-axis.
+    the x-axis. For vertical elements, preserve the column convention:
+    the local z-axis has the specified global XY azimuth, regardless
+    of the order of the end nodes. The local x-axis always points
+    from the first to the second node, with a right-handed local basis.
 
     Args:
         point_i (numpy_array): The start point of the element.
@@ -274,9 +274,6 @@ def _local_axes_3d(
             - The local y-axis (numpy_array).
             - The local z-axis (numpy_array).
 
-    Raises:
-        ValueError: If the element is vertical and defined upside down.
-
     Example:
         >>> point_i = np.array([0, 0, 0])
         >>> point_j = np.array([1, 0, 0])
@@ -288,19 +285,16 @@ def _local_axes_3d(
     x_axis = point_j - point_i
     x_axis /= np.linalg.norm(x_axis)
 
-    # Check if the element is vertical
-    diff = np.abs(np.linalg.norm(x_axis - np.array([0.0, 0.0, -1.0])))
-    if diff < common.EPSILON:
-        # Vertical case
+    # Nearly vertical in either direction. The same section azimuth is
+    # used if the endpoint order is reversed; do not swap the endpoints.
+    if np.linalg.norm(x_axis[:2]) < common.EPSILON:
         z_axis = np.array([np.cos(ang), np.sin(ang), 0.0])
+        # Orthogonalize for columns that are close to, but not exactly, vertical.
+        z_axis -= np.dot(z_axis, x_axis) * x_axis
+        z_axis /= np.linalg.norm(z_axis)
         y_axis = np.cross(z_axis, x_axis)
     else:
         # Non-vertical case
-        diff = np.abs(np.linalg.norm(x_axis - np.array([0.0, 0.0, 1.0])))
-        if diff < common.EPSILON:
-            msg = 'Vertical element defined upside down.'
-            raise ValueError(msg)
-
         up_direction = np.array([0.0, 0.0, 1.0])
         # Orthogonalize y-axis with respect to x-axis
         y_axis = up_direction - np.dot(up_direction, x_axis) * x_axis

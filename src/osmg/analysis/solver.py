@@ -18,7 +18,6 @@ from tqdm import tqdm
 
 from osmg.analysis.load_case import HasLoads, ModalLoadCase, StaticLoadCase
 from osmg.analysis.recorders import ElementRecorder, NodeRecorder
-from osmg.core import common
 from osmg.core.common import (
     NDF,
     NDM,
@@ -1302,19 +1301,59 @@ class Analysis:
     def opensees_define_transient_time_series_and_pattern(
         direction: int,
         ag_vec: np.ndarray,
-        dt: float,
+        dt: float | None,
         factor: float,
         time_series_tag: int,
         pattern_tag: int,
+        *,
+        times: np.ndarray | None = None,
     ) -> None:
-        """Define a time series and pattern for a transient analysis."""
+        """Define a uniform excitation using a piecewise-linear acceleration record.
+
+        Supply either the uniform record spacing dt, or explicit strictly
+        increasing times with dt=None. The factor scales acceleration values;
+        no implicit unit conversion is performed.
+
+        Raises:
+          ValueError: If the time or acceleration record is invalid.
+        """
+        acceleration = np.asarray(ag_vec, dtype=float)
+        if (
+            acceleration.ndim != 1
+            or acceleration.size == 0
+            or not np.isfinite(acceleration).all()
+            or not np.isfinite(factor)
+        ):
+            msg = 'Acceleration record must be a nonempty finite vector with a finite factor.'
+            raise ValueError(msg)
+        time_args: list[object]
+        if times is None:
+            if dt is None or not np.isfinite(dt) or dt <= 0.0:
+                msg = 'A finite, positive dt is required for a uniformly spaced record.'
+                raise ValueError(msg)
+            time_args = ['-dt', dt]
+        else:
+            if dt is not None:
+                msg = 'Supply either dt or explicit times, not both.'
+                raise ValueError(msg)
+            record_times = np.asarray(times, dtype=float)
+            min_record_points = 2
+            if (
+                record_times.shape != acceleration.shape
+                or record_times.size < min_record_points
+                or not np.isfinite(record_times).all()
+                or not (np.diff(record_times) > 0.0).all()
+            ):
+                msg = 'Record times must match acceleration values and increase strictly.'
+                raise ValueError(msg)
+            time_args = ['-time', *record_times]
+
         ops.timeSeries(
             'Path',
             time_series_tag,
-            '-dt',
-            dt,
+            *time_args,
             '-values',
-            *ag_vec,
+            *acceleration,
             '-factor',
             factor,
         )
@@ -1385,57 +1424,65 @@ class Analysis:
         print_progress: bool = True,
         time_limit: float | None = None,
         transient_drift_check_setup: TransientDriftCheckSetup | None = None,
-    ) -> str | None:
-        """
-        Run a transient analysis.
+    ) -> str:
+        """Run transient analysis from the current OpenSees domain time.
+
+        The maximum analysis step is reduced as needed for convergence and
+        clipped to the absolute finish_time, including on resumed analyses.
+        The domain and any committed records are retained for follow-up analysis.
 
         Arguments:
-          analysis_time_increment: Time increment.
-          finish_time: Specify a target time (s) to stop the analysis.
+          analysis_time_increment: Maximum time increment in seconds.
+          finish_time: Absolute target domain time in seconds.
           print_progress: Controls whether the current time is printed out.
           time_limit: Maximum analysis time allowed, in hours.
-          When reached, the analysis is interrupted.
-          transient_drift_check_setup: Drift check setup object for limiting drift during analysis.
+          transient_drift_check_setup: Drift limit monitor for ordered nodes.
+
+        Returns:
+          A termination status: converged_to_last_time_step, no_convergance
+          (legacy spelling), drift, time_limit, or interrupted.
 
         Raises:
-          ValueError: If no mass is assigned.
+          ValueError: If input timing, drift setup, or mass is invalid.
         """
-        # Check if there is any mass
+        curr_time, time_tolerance, time_limit_seconds = (
+            self._validate_transient_times(
+                analysis_time_increment, finish_time, time_limit
+            )
+        )
+        if transient_drift_check_setup is not None:
+            self._validate_transient_drift_check(transient_drift_check_setup)
+
         total_mass = 0.00
         node_tags = ops.getNodeTags()
         ndf = NDF[self.model.dimensionality]
         for node in node_tags:
             total_mass += np.sum([ops.nodeMass(node, i + 1) for i in range(ndf)])
-        if total_mass == 0.00:
-            msg = 'No mass!'
+        if not np.isfinite(total_mass) or total_mass <= 0.0:
+            msg = 'No positive finite mass assigned.'
             raise ValueError(msg)
 
-        # Constants
-        tolerance: float = 1e-9
-        max_iterations: int = 100
-        time_limit_seconds: float | None = (
-            time_limit * 3600.0 if time_limit else None
-        )
+        if finish_time - curr_time <= time_tolerance:
+            return 'converged_to_last_time_step'
 
         self.log('Starting transient analysis')
 
-        # Set up OpenSees parameters
+        # Remove only old analysis objects, retaining the committed domain,
+        # loading, and recorders when starting or resuming a transient run.
+        ops.wipeAnalysis()
         ops.numberer(self.settings.numberer)
         ops.constraints(*self.settings.constraints)
         ops.system(self.settings.solver)
-        ops.test('EnergyIncr', tolerance, max_iterations, 0)
+        ops.test('EnergyIncr', 1e-9, 100, 0)
         ops.integrator('Newmark', 0.5, 0.25)
         ops.algorithm('Newton')
         ops.analysis('Transient')
 
-        # Progress bar
         pbar = self._initialize_progress_bar(
-            print_progress=print_progress, finish_time=finish_time
+            print_progress=print_progress, finish_time=finish_time - curr_time
         )
-
-        start_time: float = perf_counter()
-        last_log_time: float = start_time
-        curr_time: float = 0.0
+        start_time = perf_counter()
+        last_log_time = start_time
 
         self.log('Initiating time traversal')
         self.log(f'Max time step: {analysis_time_increment}')
@@ -1450,19 +1497,81 @@ class Analysis:
                 pbar,
                 time_limit_seconds,
                 transient_drift_check_setup,
+                time_tolerance,
             )
         except KeyboardInterrupt:
-            self.log('Analysis interrupted')
             self._logger.warning('Analysis interrupted')
+            termination_flag = 'interrupted'
+        finally:
+            if pbar is not None:
+                pbar.close()
 
-        self.log('Analysis finished.')
-        if pbar is not None:
-            pbar.close()
+        status = termination_flag or 'converged_to_last_time_step'
+        self.log(f'Analysis finished: {status}.')
+        return status
 
-        if termination_flag is not None:
-            return termination_flag
+    @staticmethod
+    def _validate_transient_times(
+        analysis_time_increment: float,
+        finish_time: float,
+        time_limit: float | None,
+    ) -> tuple[float, float, float | None]:
+        if (
+            not np.isfinite(analysis_time_increment)
+            or analysis_time_increment <= 0.0
+        ):
+            msg = 'Analysis time increment must be finite and positive.'
+            raise ValueError(msg)
+        curr_time = float(ops.getTime())
+        if not np.isfinite(finish_time) or not np.isfinite(curr_time):
+            msg = 'Current and finish times must be finite.'
+            raise ValueError(msg)
+        # The tolerance is for floating-point roundoff in time, rather than
+        # the model's dimensional geometric tolerance.
+        time_tolerance = 16.0 * np.finfo(float).eps * max(1.0, abs(finish_time))
+        if finish_time < curr_time - time_tolerance:
+            msg = 'Finish time precedes the current OpenSees domain time.'
+            raise ValueError(msg)
+        if time_limit is not None and (
+            not np.isfinite(time_limit) or time_limit <= 0.0
+        ):
+            msg = 'Time limit must be finite and positive.'
+            raise ValueError(msg)
+        time_limit_seconds = time_limit * 3600.0 if time_limit is not None else None
+        return curr_time, time_tolerance, time_limit_seconds
 
-        return 'converged_to_last_time_step'
+    def _validate_transient_drift_check(
+        self, setup: TransientDriftCheckSetup
+    ) -> None:
+        node_uids = setup.node_uids
+        min_nodes_required = 2
+        if len(node_uids) < min_nodes_required or len(set(node_uids)) != len(
+            node_uids
+        ):
+            msg = 'Drift check requires at least two distinct nodes.'
+            raise ValueError(msg)
+        if not set(node_uids) <= set(ops.getNodeTags()):
+            msg = 'Drift check references an unknown node.'
+            raise ValueError(msg)
+        if not np.isfinite(setup.drift_limit) or setup.drift_limit <= 0.0:
+            msg = 'The drift limit must be finite and positive.'
+            raise ValueError(msg)
+        ndm = NDM[self.model.dimensionality]
+        if (
+            isinstance(setup.elevation_dof, bool)
+            or not isinstance(setup.elevation_dof, (int, np.integer))
+            or setup.elevation_dof not in range(1, ndm + 1)
+        ):
+            msg = f'Drift check elevation DOF must be between 1 and {ndm}.'
+            raise ValueError(msg)
+        elevations = [
+            float(ops.nodeCoord(uid)[setup.elevation_dof - 1]) for uid in node_uids
+        ]
+        if not np.isfinite(elevations).all() or any(
+            abs(top - bottom) <= 0.0 for bottom, top in pairwise(elevations)
+        ):
+            msg = 'Successive drift-monitor nodes must have different finite elevations.'
+            raise ValueError(msg)
 
     def run_transient_dampen_residual_response(
         self,
@@ -1533,25 +1642,34 @@ class Analysis:
         pbar: tqdm.std.tqdm | None,
         time_limit_seconds: float | None,
         transient_drift_check_setup: TransientDriftCheckSetup | None,
-    ) -> None:
+        time_tolerance: float,
+    ) -> str | None:
         """Perform the main loop of a transient analysis."""
-        scale: tuple[float, float, float, float] = (1.0, 1.0e-1, 1.0e-2, 1.0e-3)
-        algorithms: tuple[tuple[str], tuple[str, str, str], tuple[str]] = (
+        scale = (1.0, 1.0e-1, 1.0e-2, 1.0e-3)
+        algorithms = (
             ('KrylovNewton',),
-            ('KrylovNewton', 'initial', 'initial'),
+            ('KrylovNewton', '-iterate', 'initial', '-increment', 'initial'),
             ('NewtonLineSearch',),
         )
-        num_subdiv: int = 0
-        num_times: int = 0
-        algorithm_idx: int = 0
-        analysis_failed: bool = False
+        num_subdiv = 0
+        num_times = 0
+        algorithm_idx = 0
 
-        while curr_time + common.EPSILON < finish_time:
-            if analysis_failed:
-                break
+        while finish_time - curr_time > time_tolerance:
+            if (
+                time_limit_seconds is not None
+                and perf_counter() - start_time > time_limit_seconds
+            ):
+                self._logger.warning(
+                    f'Analysis time limit reached at {curr_time:.5f} s.'
+                )
+                return 'time_limit'
             ops.test('EnergyIncr', 1e-9, 100, 0)
             ops.algorithm(*algorithms[algorithm_idx])
-            check: int = ops.analyze(1, analysis_time_increment * scale[num_subdiv])
+            step = min(
+                analysis_time_increment * scale[num_subdiv], finish_time - curr_time
+            )
+            check: int = ops.analyze(1, step)
             if check != 0:
                 num_subdiv, num_times, algorithm_idx, should_stop = (
                     self._handle_analysis_failure(
@@ -1563,8 +1681,6 @@ class Analysis:
                         algorithms,
                     )
                 )
-                if should_stop:
-                    break
             else:
                 algorithm_idx = 0
                 curr_time, num_times, num_subdiv, last_log_time, should_stop = (
@@ -1580,10 +1696,10 @@ class Analysis:
                         transient_drift_check_setup,
                     )
                 )
-                if should_stop:
-                    break  # Stop the loop if the time limit is reached
+            if should_stop is not None:
+                return should_stop
 
-        return should_stop
+        return None
 
     def _handle_analysis_failure(
         self,
@@ -1591,11 +1707,11 @@ class Analysis:
         num_subdiv: int,
         algorithm_idx: int,
         num_times: int,
-        scale: tuple[float, float, float, float],
-        algorithms: tuple[tuple[str], tuple[str, str, str], tuple[str]],
-    ) -> str | None:
+        scale: tuple[float, ...],
+        algorithms: tuple[tuple[str, ...], ...],
+    ) -> tuple[int, int, int, str | None]:
         """Handle an analysis failure by adjusting parameters or logging failure."""
-        if num_subdiv == len(scale) - 1:
+        if num_subdiv == len(scale) - 1 and algorithm_idx == len(algorithms) - 1:
             self.log('Analysis failed to converge.')
             self._logger.warning(
                 f'Analysis failed at time {curr_time:.5f} and cannot continue.'
@@ -1636,10 +1752,15 @@ class Analysis:
         num_times: int,
         time_limit_seconds: float | None,
         transient_drift_check_setup: TransientDriftCheckSetup | None,
-    ) -> tuple[float, float, bool]:
+    ) -> tuple[float, int, int, float, str | None]:
         """Handle successful analysis updates."""
         prev_time: float = curr_time
         curr_time = float(ops.getTime())
+        if not np.isfinite(curr_time) or curr_time <= prev_time:
+            self._logger.warning(
+                'OpenSees did not advance the transient analysis time.'
+            )
+            return prev_time, num_times, num_subdiv, last_log_time, 'no_convergance'
         test_iter: int = ops.testIter()
 
         # Update progress bar
@@ -1680,24 +1801,9 @@ class Analysis:
             node_uids = transient_drift_check_setup.node_uids
             drift_limit = transient_drift_check_setup.drift_limit
             elevation_dof = transient_drift_check_setup.elevation_dof
-            # We need at least two nodes
-            min_nodes_required = 2
-            assert len(node_uids) > min_nodes_required
-            assert elevation_dof in {1, 2, 3}
-            if ndm == 3:  # noqa: PLR2004
-                if elevation_dof == 1:
-                    other_dofs = (2, 3)
-                elif elevation_dof == 2:  # noqa: PLR2004
-                    other_dofs = (1, 3)
-                else:
-                    other_dofs = (1, 2)
-            elif ndm == 2:  # noqa: PLR2004
-                if elevation_dof == 1:
-                    other_dofs = (2,)
-                elif elevation_dof == 2:  # noqa: PLR2004
-                    other_dofs = (1,)
-                else:
-                    other_dofs = (1, 2)
+            other_dofs = tuple(
+                dof for dof in range(1, ndm + 1) if dof != elevation_dof
+            )
             node_pairs = list(pairwise(node_uids))
             for bottom_node, top_node in node_pairs:
                 bottom_elev = ops.nodeCoord(bottom_node)[elevation_dof - 1]

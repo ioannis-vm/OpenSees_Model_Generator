@@ -96,6 +96,14 @@ spectrum uses consistent acceleration units rather than g. SRSS is an unsigned
 peak estimate, not a simultaneous deformed configuration. CQC, residual mass
 correction, element-mass treatment and modal force recovery remain outstanding.
 
+Transient analysis now clips integration to the requested absolute end time,
+resumes the committed domain, supports irregular input ground-motion timestamps,
+and reports time-limit, drift and convergence termination explicitly. The
+linear SDOF regression compares true native displacement/velocity histories
+with an independent Newmark solution at irregular steps, including stiffness
+and modal damping. This is verification of that bounded workflow, not all
+nonlinear dynamic and pushover behavior.
+
 ### 3. Visualization
 
 `graphics.scene` separates connectivity and nodal positions from Plotly or GUI
@@ -144,6 +152,26 @@ runs. Keep arbitrary code and native escape hatches in trusted Python workflows,
 not an unauthenticated HTTP endpoint accepting executable text. Initial GUI is
 local-only; remote collaboration requires a separate authentication/security
 and storage design.
+
+The first Studio implementation uses React/TypeScript and a local FastAPI
+service. The viewport is a batched CPU-projected Canvas view with orthographic
+camera controls; the offline exporter separately uses Plotly/WebGL. The UI
+can edit named elastic frame sections, coordinates, connectivity, fixed
+supports and multiple static nodal-load cases, save/open input JSON, run a
+selected 2D or 3D case and inspect actual nodal translations and reactions
+by load step. Context actions are tied to selected geometry. Successful results
+are invalidated by input changes. Each native analysis runs in an isolated
+subprocess; the JSON API is deliberately bounded and loopback-only.
+
+For the desktop interaction model (not branding or visual style), see CSI's
+[modeling process](https://docs.csiamerica.com/help-files/sap/Getting_Started/Modeling_Process.htm),
+[draw/select modes](https://docs.csiamerica.com/help-files/sap/Menus/Draw/Draw_Mode.htm),
+[drawing controls](https://docs.csiamerica.com/help-files/sap/Menus/Draw/Drawing_Controls.htm),
+and [snap tools](https://docs.csiamerica.com/help-files/sap/Menus/Draw/Snap_To.htm).
+These suggest a useful distinction between model definition, drawing objects,
+assigning properties and loads, analysis and result display. OSMG Studio should
+make those workflows natural with context actions and explicit dialogs, without
+pretending unsupported SAP features are implemented.
 
 ## Next engineering milestones
 

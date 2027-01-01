@@ -103,13 +103,25 @@ class TestLocalAxesFromPointsAndAngle:
         assert np.allclose(result[1], expected_y)  # type: ignore
         assert np.allclose(result[2], expected_z)  # type: ignore
 
-    def test_local_axes_vertical_upside_down(self) -> None:
-        """Test that a ValueError is raised for an upside-down vertical element."""
+    @pytest.mark.parametrize('sign', [-1.0, 1.0])
+    @pytest.mark.parametrize('offset', [0.0, 1e-8])
+    def test_local_axes_vertical_both_directions(
+        self, sign: float, offset: float
+    ) -> None:
+        """Preserve end order, section azimuth and right-handed local axes."""
         point_i = np.array([0.0, 0.0, 0.0])
-        point_j = np.array([0.0, 0.0, 1.0])
-        ang = 0.0
-        with pytest.raises(ValueError, match='Vertical element defined upside down'):
-            local_axes_from_points_and_angle(point_i, point_j, ang)
+        point_j = np.array([offset, 0.0, sign])
+        ang = np.pi / 4
+        x_axis, y_axis, z_axis = local_axes_from_points_and_angle(
+            point_i, point_j, ang
+        )
+        assert y_axis is not None
+        assert np.allclose(x_axis, point_j / np.linalg.norm(point_j))
+        assert np.allclose(z_axis[:2], [np.cos(ang), np.sin(ang)])
+        matrix = np.vstack((x_axis, y_axis, z_axis))
+        assert np.allclose(matrix @ matrix.T, np.eye(3), atol=1e-12)
+        assert np.linalg.det(matrix) == pytest.approx(1.0)
+        assert np.allclose(np.cross(x_axis, y_axis), z_axis)
 
 
 class TestOffsetTransformation:

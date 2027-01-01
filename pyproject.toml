@@ -36,6 +36,12 @@ classifiers = [
 keywords = ["seismic", "structural engineering", "OpenSees", "modeling"]
 
 [project.optional-dependencies]
+app = [
+    "fastapi>=0.110",
+    "uvicorn>=0.27",
+    "pydantic>=2",
+    "openseespy>=3.7.1.2"
+]
 dev = [
     "codespell",
     "coverage",

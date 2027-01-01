@@ -15,6 +15,22 @@ python -m osmg.workbench.demo brick.html
 
 Open the HTML files in a modern browser to inspect the solved models. The workbench examples are verification cases, not a substitute for engineering review.
 
+### OSMG Studio (local application preview)
+
+The [interactive Studio](app/README.md) is a React/TypeScript application
+with a standalone local Python/OpenSees API. Create and edit frame models,
+assign named load cases, run real analyses and inspect displacements and
+reactions. To launch it from the source checkout:
+
+```sh
+python -m pip install -e '.[app]'
+cd app && npm ci && npm run build && cd ..
+python -m osmg.app --ui-directory app/dist
+```
+
+Open `http://127.0.0.1:8765`. This is an early engineering workspace, not
+a validated design application. See the Studio README for the tested scope.
+
 ### External resources
 
 - Visit the OpenSees [homepage](https://opensees.berkeley.edu/) to learn more about the program.
