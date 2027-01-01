@@ -2,6 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   applyDrawing,
+  viewModel,
+  nativeElementNodeReferences,
+  dofLabels,
+  loadLabels,
   makeExample,
   changeDimension,
   validateProject,
@@ -286,4 +290,53 @@ test("split preserves nondefault native member transformation with no unsupporte
       ["Corotational", 0.25],
     ],
   );
+});
+
+test("native shell connectivity and shell section validation, model topology, and safe conversion",()=>{
+  const p=changeDimension(makeExample(),"3D Frame");
+  p.nodes=[{name:"A",coordinates:[0,0,0]},{name:"B",coordinates:[1,0,0]},
+    {name:"C",coordinates:[1,1,0]},{name:"D",coordinates:[0,1,0]}];
+  p.beams=[];p.cases=[];p.supports=[];
+  p.shell_sections=[{name:"Wall",e_mod:2000,poisson:0.2,thickness:0.1}];
+  p.shells=[{name:"Q1",section:"Wall",nodes:["A","B","C","D"]}];
+  validateProject(p);
+  assert.deepEqual(viewModel(p).elements,[{name:"Q1",type:"ShellMITC4",nodes:["A","B","C","D"]}]);
+  assert.deepEqual(nativeElementNodeReferences(p,"C"),["Q1"]);
+  const crossed=structuredClone(p);crossed.shells![0].nodes=["A","C","B","D"];
+  assert.throws(()=>validateProject(crossed));
+  const warped=structuredClone(p);warped.nodes[3].coordinates[2]=0.1;
+  assert.throws(()=>validateProject(warped));
+  const invalid=structuredClone(p);invalid.shell_sections![0].poisson=0.5;
+  assert.throws(()=>validateProject(invalid));
+  const missing=structuredClone(p);missing.shell_sections=[];
+  assert.throws(()=>validateProject(missing));
+  assert.throws(()=>changeDimension(p,"2D Frame"));
+  assert.throws(()=>changeDimension(p,"3D Solid"));
+});
+
+test("native brick positive rectangular geometry uses separate translations-only domain",()=>{
+  const p=makeExample();p.dimensionality="3D Solid";
+  p.nodes=[];p.beams=[];p.sections=[];p.supports=[];p.cases=[];
+  for(const z of [0,1]) for(const [x,y] of [[0,0],[2,0],[2,3],[0,3]]) p.nodes.push({name:"N"+(p.nodes.length+1),coordinates:[x,y,z]});
+  p.solid_materials=[{name:"Concrete",e_mod:30000,poisson:0.2}];
+  p.bricks=[{name:"B",material:"Concrete",nodes:p.nodes.map(n=>n.name)}];
+  p.supports=[{node:"N1",dofs:[true,true,true]}];
+  p.cases=[{name:"D",loads:[{node:"N8",values:[0,0,-2]}]}];
+  validateProject(p);
+  assert.deepEqual(dofLabels(p.dimensionality),["UX","UY","UZ"]);
+  assert.deepEqual(loadLabels(p.dimensionality),["FX","FY","FZ"]);
+  assert.equal(viewModel(p).elements[0].type,"stdBrick");
+  const inverted=structuredClone(p);inverted.bricks![0].nodes=[...p.bricks[0].nodes].reverse();
+  assert.throws(()=>validateProject(inverted));
+  const warped=structuredClone(p);warped.nodes[6].coordinates[0]=1;
+  assert.throws(()=>validateProject(warped));
+  assert.throws(()=>applyDrawing(p,{coordinates:[0,0,0]},{coordinates:[0,1,0]},"S"));
+});
+
+test("a native solid JSON document survives the ordinary Studio round trip", async()=>{
+  const {parseProjectFile,serializeProjectFile,makeDocument}=await import("../src/projectDocument");
+  const p=makeExample();p.dimensionality="3D Solid";
+  p.sections=[];p.beams=[];p.nodes=[];p.supports=[];p.cases=[];
+  p.solid_materials=[{name:"M",e_mod:10,poisson:0.25}];
+  assert.deepEqual(parseProjectFile(serializeProjectFile(makeDocument(p))).document.project,p);
 });

@@ -18,9 +18,10 @@ Open the HTML files in a modern browser to inspect the solved models. The workbe
 ### OSMG Studio (local application preview)
 
 The [interactive Studio](app/README.md) is a React/TypeScript application
-with a standalone local Python/OpenSees API. Create and edit frame models,
-assign named load cases, run real analyses and inspect displacements and
-reactions. To launch it from the source checkout:
+with a standalone local Python/OpenSees API. Create and edit frame, shell
+and solid models using explicit compatible DOF domains, define named grids
+and patterns, generate buildings and structured meshes, preview batch
+assignments, run real analyses and inspect demands and provenance. To launch it from the source checkout:
 
 ```sh
 python -m pip install -e '.[app]'
@@ -43,7 +44,10 @@ native solver as Studio:
 python -m osmg.app.cli schema
 python -m osmg.app.cli validate examples/studio_cantilever.osmg.json
 python -m osmg.app.cli solve examples/studio_cantilever.osmg.json --case WIND --steps 4
-python -m examples.building_frame --request building.json
+python -m examples.building_frame --patterns --model building.json
+python -m osmg.app.cli run-cases building.json --all --jobs 2
+python -m osmg.app.cli solve examples/studio_wall_frame_mesh.osmg.json --case Axial --steps 2
+python -m osmg.app.cli solve examples/studio_brick_mesh.osmg.json --case Axial --steps 2
 ```
 
 The [static analysis API](docs/static-analysis-api.md) documents named model
@@ -61,6 +65,15 @@ History panel, or use the direct revision CLI without a browser. The portable
 model comparison viewer can inspect revisions or any two model JSON exports.
 [Section-demand results](docs/frame-demand-results.md) describes verified local
 cut forces/moments and exact extrema for supported uniform-load members.
+[Modeling productivity](docs/modeling-productivity.md) describes native
+building recipes, property catalog, grid datums and batch edit APIs.
+[Native element models](docs/native-element-model-schema.md) describes
+ShellMITC4 and stdBrick definitions, structured mesh generation, supported
+independent static runs and verified connected-node global resisting actions.
+[Retained-state sequences](docs/static-sequence.md) and
+[modal / response spectrum](docs/modal-response-spectrum.md) document
+the separate frame-only execution workflows. Unsupported analysis types
+are rejected explicitly, not approximated by a different case.
 
 ### External resources
 

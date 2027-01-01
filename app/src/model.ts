@@ -1,4 +1,10 @@
-export type Dimension = "2D Frame" | "3D Frame";
+import { validateNativeModel, hasNativeElements, hasNativeProperties } from "./nativeModel";
+export { hasNativeElements, hasNativeProperties, nativeElementNodeReferences } from "./nativeModel";
+export type Dimension = "2D Frame" | "3D Frame" | "3D Solid";
+export type ShellSection = { name: string; e_mod: number; poisson: number; thickness: number };
+export type SolidMaterial = { name: string; e_mod: number; poisson: number };
+export type Shell = { name: string; nodes: string[]; section: string };
+export type Brick = { name: string; nodes: string[]; material: string };
 export type Node = { name: string; coordinates: number[] };
 export type Section = {
   name: string;
@@ -63,6 +69,10 @@ export type Project = {
   nodes: Node[];
   sections: Section[];
   beams: Beam[];
+  shell_sections?: ShellSection[];
+  shells?: Shell[];
+  solid_materials?: SolidMaterial[];
+  bricks?: Brick[];
   supports: Support[];
   cases: Case[];
   load_patterns?: LoadPattern[];
@@ -92,6 +102,7 @@ export type Step = {
   displacements: Record<string, number[]>;
   reactions: Record<string, number[]>;
   member_forces?: Record<string, MemberEndActions>;
+  element_nodal_actions?: Record<string, Record<string, number[]>>;
 };
 export type AnalysisProvenance = {
   schema_version: 1;
@@ -120,6 +131,7 @@ export type Page =
   | "nodes"
   | "sections"
   | "members"
+  | "native"
   | "supports"
   | "loads"
   | "patterns"
@@ -157,20 +169,21 @@ export const makeExample = () => structuredClone(example);
 export const dofLabels = (dim: Dimension) =>
   dim === "2D Frame"
     ? ["UX", "UZ", "R2D"]
-    : ["UX", "UY", "UZ", "RX", "RY", "RZ"];
+    : dim === "3D Solid" ? ["UX", "UY", "UZ"] : ["UX", "UY", "UZ", "RX", "RY", "RZ"];
 export const axes = (dim: Dimension) =>
   dim === "2D Frame" ? ["X", "Z"] : ["X", "Y", "Z"];
 export const loadLabels = (dim: Dimension) =>
   dim === "2D Frame"
     ? ["FX", "FZ", "M2D"]
-    : ["FX", "FY", "FZ", "MX", "MY", "MZ"];
+    : dim === "3D Solid" ? ["FX", "FY", "FZ"] : ["FX", "FY", "FZ", "MX", "MY", "MZ"];
 export const viewModel = (project: Project): ViewModel => ({
   nodes: project.nodes,
-  elements: project.beams.map((b) => ({
+  elements: [...project.beams.map((b) => ({
     name: b.name,
     type: "Elastic beam",
     nodes: [b.start, b.end],
-  })),
+  })), ...((project.shells ?? []).map(e => ({name:e.name,type:"ShellMITC4",nodes:e.nodes}))),
+  ...((project.bricks ?? []).map(e => ({name:e.name,type:"stdBrick",nodes:e.nodes})))],
 });
 export const nextName = (prefix: string, names: string[]) => {
   let i = 1;
@@ -182,6 +195,19 @@ export function changeDimension(
   dimensionality: Dimension,
 ): Project {
   if (p.dimensionality === dimensionality) return p;
+  if (p.dimensionality === "3D Solid" || dimensionality === "3D Solid") {
+    if (p.nodes.length || p.sections.length || p.beams.length || p.supports.length ||
+        hasNativeElements(p) || hasNativeProperties(p) || p.cases.some(c=> c.loads.length || c.member_loads?.length) ||
+        p.load_patterns?.some(c=>c.loads.length || c.member_loads?.length) ||
+        p.mass_sources?.length || p.modal_cases?.length || p.response_spectrum_cases?.length ||
+        p.sequence_cases?.length || p.combinations?.length)
+      throw Error("Solid/frame conversion is only available for blank models. Create a new blank Solid model instead.");
+    if (dimensionality === "2D Frame" && p.reference_grids?.some(g=>g.axis==="Y"))
+      throw Error("Remove the Y reference grid before converting to 2D.");
+    return {...p,dimensionality};
+  }
+  if (hasNativeElements(p) || hasNativeProperties(p))
+    throw Error("Remove native element and property definitions before changing dimensionality.");
   if (
     (p.mass_sources?.length ?? 0) ||
     (p.modal_cases?.length ?? 0) ||
@@ -244,7 +270,7 @@ export function validateProject(value: unknown): asserts value is Project {
     !p.name.trim() ||
     typeof p.units !== "string" ||
     !p.units.trim() ||
-    !["2D Frame", "3D Frame"].includes(p.dimensionality)
+    !["2D Frame", "3D Frame", "3D Solid"].includes(p.dimensionality)
   )
     throw Error("Invalid project name, units or dimensionality.");
   if (
@@ -329,6 +355,7 @@ export function validateProject(value: unknown): asserts value is Project {
   )
     throw Error("Invalid beam connectivity or section.");
   const coordinates = new Map(p.nodes.map((n) => [n.name, n.coordinates]));
+  validateNativeModel(p, coordinates);
   const connectivity = new Set<string>();
   for (const beam of p.beams) {
     if (
@@ -950,6 +977,7 @@ export function applyDrawing(
   section?: string,
 ): DrawResult {
   const dimension = axes(original.dimensionality).length;
+  if (end && original.dimensionality === "3D Solid") throw Error("Frame member drawing is not available in a Solid model.");
   if (end && !original.sections.some((s) => s.name === section))
     throw Error("Select an existing elastic section before drawing a member.");
   const points = [start, ...(end ? [end] : [])];
@@ -1050,7 +1078,7 @@ export function applyDrawing(
       // remains useful. Its section is inherited by both connected children.
       const secondName = nextName(
         "B",
-        beams.map((v) => v.name),
+        [...beams.map((v) => v.name), ...(original.shells ?? []).map(e=>e.name), ...(original.bricks ?? []).map(e=>e.name)],
       );
       beams.splice(
         index,
@@ -1098,7 +1126,7 @@ export function applyDrawing(
     ensureConnectivity(first.name, second.name);
     const name = nextName(
       "B",
-      beams.map((b) => b.name),
+      [...beams.map((b) => b.name), ...(original.shells ?? []).map(e=>e.name), ...(original.bricks ?? []).map(e=>e.name)],
     );
     beams.push({
       name,

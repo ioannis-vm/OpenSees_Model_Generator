@@ -53,6 +53,9 @@ def _select(  # noqa: C901
     source: ModalRunRequest,
 ) -> tuple[ModalCaseInput, ResponseSpectrumCaseInput | None]:
     model = source.model
+    if model.shells or model.bricks or model.dimensionality == '3D Solid':
+        msg = 'Modal and response spectrum execution currently supports frame members only; native shells and bricks are static-only.'
+        raise ValueError(msg)
     spectrum = None
     modal_name = source.case_name
     if source.kind == 'spectrum':

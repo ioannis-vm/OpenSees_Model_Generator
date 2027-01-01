@@ -81,6 +81,13 @@ For batch assignment, use for example:
 Each of the three assignment fields may independently be omitted or null.
 Section assignment requires selected members; restraint and nodal load
 assignment require explicitly selected nodes. The vector dimensions must
-match the 2D (FX, FZ, M2D) or 3D (FX, FY, FZ, MX, MY, MZ) model. Values
+match the 2D Frame (FX, FZ, M2D), 3D Frame (FX, FY, FZ, MX, MY, MZ),
+or 3D Solid (FX, FY, FZ) model. The node assignment subset also works for
+native shell and solid meshes: use the exact elevation filter to select
+base or top nodes, then set restraint flags or pattern loads. Shell/brick
+connectivity and properties remain unchanged. Member section assignments
+apply only to selected frame beams. Linear replication remains unavailable
+when shell or brick elements are present or the model is 3D Solid, so
+unsupported topology cannot be silently omitted. Values
 must be finite and in the declared consistent model units. No design checks,
 code factors, stability guarantees, or self-weight are inferred.

@@ -16,6 +16,7 @@ from osmg.app.schemas import (
     Name,
     NodalLoadInput,
     SupportInput,
+    model_dimensions,
 )
 
 if TYPE_CHECKING:
@@ -102,7 +103,7 @@ def _assign(
             if member.name in members:
                 member.section = operation.section
     if operation.support_dofs is not None:
-        ndf = 3 if model.dimensionality == '2D Frame' else 6
+        _, ndf = model_dimensions(model.dimensionality)
         if not nodes or len(operation.support_dofs) != ndf:
             msg = 'Support assignment requires selected nodes and one flag per DOF.'
             raise ValueError(msg)
@@ -121,7 +122,7 @@ def _assign(
 def _assign_nodal_load(
     model: ModelInput, nodes: set[str], operation: PatternNodalAssignment
 ) -> None:
-    ndf = 3 if model.dimensionality == '2D Frame' else 6
+    _, ndf = model_dimensions(model.dimensionality)
     pattern = next(
         (p for p in model.load_patterns if p.name == operation.pattern), None
     )
@@ -152,7 +153,7 @@ def _new_name(name: str, index: int, occupied: set[str]) -> str:
 def _replicate(
     model: ModelInput, nodes: set[str], members: set[str], operation: ReplicateEdit
 ) -> tuple[list[str], list[str]]:
-    ndm = 2 if model.dimensionality == '2D Frame' else 3
+    ndm, _ = model_dimensions(model.dimensionality)
     if len(operation.offset) != ndm or not any(operation.offset):
         msg = 'Replication requires a nonzero offset with one component per axis.'
         raise ValueError(msg)
@@ -249,7 +250,18 @@ def _copy_assignments(
 
 
 def edit_model(request: ModelEditRequest) -> ModelEditResponse:
-    """Return a new validated model; never mutate the input or store results."""
+    """Return a new validated model; never mutate the input or store results.
+
+    Raises:
+        ValueError: Replication is only supported for frame-only models.
+    """
+    if isinstance(request.operation, ReplicateEdit) and (
+        request.model.shells
+        or request.model.bricks
+        or request.model.dimensionality == '3D Solid'
+    ):
+        msg = 'Linear replication currently supports frame-only models. Native element connectivity cannot be copied here.'
+        raise ValueError(msg)
     nodes, members = _selected(request)
     model = request.model.model_copy(deep=True)
     if isinstance(request.operation, AssignmentEdit):

@@ -101,6 +101,12 @@ def combine_request(
             message='Use --assume-linear-elastic for independent linear static cases.',
             status=EXIT_INPUT,
         )
+    if request.shells or request.bricks or request.dimensionality == '3D Solid':
+        raise CommandError(
+            kind='native_element_combination_unsupported',
+            message='Response combinations currently support frame members only; no shell or brick demand combination is inferred.',
+            status=EXIT_INPUT,
+        )
     nonlinear_members = [
         beam.name for beam in request.beams if beam.transf_type != 'Linear'
     ]

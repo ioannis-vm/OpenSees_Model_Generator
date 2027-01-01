@@ -31,8 +31,10 @@ from osmg.app.member_demands import (
     derive_member_demands,
 )
 from osmg.app.modal_api import register_modal_routes
+from osmg.app.native_mesh import register_native_mesh_routes
 from osmg.app.project_api import register_project_routes
 from osmg.app.project_store import ProjectStore
+from osmg.app.result_validation import verify_complete_result
 from osmg.app.schemas import (
     AnalyzeRequest,
     AnalyzeResponse,
@@ -177,11 +179,14 @@ def _solve(request: AnalyzeRequest) -> AnalyzeResponse:
                     raise HTTPException(
                         status_code=400, detail='Solver process failed.'
                     )
-                return AnalyzeResponse.model_validate(payload['result'])
+                result = AnalyzeResponse.model_validate(payload['result'])
+                verify_complete_result(request, result)
             except (ValueError, KeyError, TypeError) as exc:
                 raise HTTPException(
                     status_code=500, detail='Solver returned an invalid result.'
                 ) from exc
+            else:
+                return result
     finally:
         _WORKERS.release()
 
@@ -237,6 +242,7 @@ def create_app(
     register_building_routes(application)
     register_bulk_routes(application)
     register_catalog_routes(application)
+    register_native_mesh_routes(application)
     register_project_routes(application, store)
     register_sequence_routes(application, _WORKERS)
     register_modal_routes(application, _WORKERS)

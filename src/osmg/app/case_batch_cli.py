@@ -75,8 +75,9 @@ def _requests(
             f'Batch exceeds {MAX_BATCH_NODE_STEPS} node-steps; split the case list.'
         )
         raise ValueError(msg)
-    if len(document['beams']) * len(selected) * steps > MAX_BATCH_MEMBER_STEPS:
-        msg = f'Batch exceeds {MAX_BATCH_MEMBER_STEPS} member-steps; split the case list.'
+    element_count = sum(len(document[key]) for key in ('beams', 'shells', 'bricks'))
+    if element_count * len(selected) * steps > MAX_BATCH_MEMBER_STEPS:
+        msg = f'Batch exceeds {MAX_BATCH_MEMBER_STEPS} element-steps; split the case list.'
         raise ValueError(msg)
     # Check every requested input before launching any solver. The complete
     # model (all patterns/cases/definitions) is shared by content, not by

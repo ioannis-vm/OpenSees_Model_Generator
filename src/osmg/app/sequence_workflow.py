@@ -70,6 +70,9 @@ class SequenceRunRequest(JsonModel):
             msg = 'Provide exactly one step count per sequence stage.'
             raise ValueError(msg)
         model = self.model
+        if model.shells or model.bricks or model.dimensionality == '3D Solid':
+            msg = 'Retained-state sequences currently support frame members only; native shells and bricks are static-only.'
+            raise ValueError(msg)
         # Share minimum solve-readiness checks with ordinary static execution.
         AnalyzeRequest.model_validate(
             {
@@ -113,7 +116,10 @@ def _serialize_stages(
                     'member_end_actions': {
                         name: actions.model_dump(mode='json')
                         for name, actions in _member_forces(
-                            stage.member_end_actions, row, builder
+                            stage.member_end_actions,
+                            row,
+                            builder,
+                            set(builder.members),
                         ).items()
                     },
                 }

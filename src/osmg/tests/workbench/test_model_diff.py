@@ -291,3 +291,182 @@ def test_pattern_assignment_diff_rows_keep_pattern_and_target_identity() -> None
     assert member['status'] == 'changed'
     assert '"values": [0.0, 0.0, -4.0]' in member['after']
     assert rows['Load cases', 'Gravity', 'pattern_factors']['after'] == '{"G": 1.1}'
+
+
+def _native_models(kind: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    solid = kind == 'bricks'
+    coords = [[0, 0, 0], [2, 0, 0], [2, 1, 0], [0, 1, 0]]
+    if solid:
+        coords += [[x, y, 3] for x, y, _ in coords]
+    elements = ['Remain', 'Remove', 'Move', 'Property']
+    nodes = []
+    items = []
+    key = 'material' if solid else 'section'
+    props = 'solid_materials' if solid else 'shell_sections'
+    material = {'name': 'S', 'e_mod': 2000, 'poisson': 0.25}
+    if not solid:
+        material['thickness'] = 0.2
+    for index, name in enumerate(elements):
+        names = [f'{name}-N{i}' for i in range(len(coords))]
+        nodes.extend(
+            {'name': n, 'coordinates': [x + index * 5, y, z]}
+            for n, (x, y, z) in zip(names, coords, strict=True)
+        )
+        items.append({'name': name, 'nodes': names, key: 'S'})
+    items[-1][key] = 'ChangeMe'
+    before = {
+        'name': 'Native model',
+        'dimensionality': '3D Solid' if solid else '3D Frame',
+        'units': 'N-m',
+        'nodes': nodes,
+        kind: items,
+        props: [material, {**material, 'name': 'ChangeMe'}],
+    }
+    after = deepcopy(before)
+    after[kind][1]['name'] = 'Add'
+    for node in after['nodes']:
+        if node['name'].startswith('Move-'):
+            node['coordinates'][0] += 0.5
+    after[props][1]['poisson'] = 0.1
+    return before, after
+
+
+def test_native_shell_perimeter_and_semantic_diff(tmp_path: Path) -> None:
+    before, after = _native_models('shells')
+    report = build_model_diff(before, after)
+    geometry = report['geometry']
+    assert len(geometry['segments']) == 7 * 4
+    for name, status in [
+        ('Remain', 'unchanged'),
+        ('Remove', 'removed'),
+        ('Add', 'added'),
+        ('Move', 'before'),
+        ('Move', 'after'),
+        ('Property', 'before'),
+        ('Property', 'after'),
+    ]:
+        edges = [
+            edge
+            for edge in geometry['segments']
+            if edge['name'] == name and edge['status'] == status
+        ]
+        assert len(edges) == 4
+        assert all(edge['element_type'] == 'ShellMITC4' for edge in edges)
+        prefix = 'Remove' if name == 'Add' else name
+        assert {(edge['start'], edge['end']) for edge in edges} == {
+            (f'{prefix}-N0', f'{prefix}-N1'),
+            (f'{prefix}-N1', f'{prefix}-N2'),
+            (f'{prefix}-N2', f'{prefix}-N3'),
+            (f'{prefix}-N3', f'{prefix}-N0'),
+        }
+    assert geometry['affected_members'] == [
+        {
+            'name': 'Move',
+            'element_type': 'ShellMITC4',
+            'reasons': ['connected node moved'],
+        },
+        {
+            'name': 'Property',
+            'element_type': 'ShellMITC4',
+            'reasons': ['references changed section'],
+        },
+    ]
+    rows = {
+        (row['category'], row['identity'], row['field']) for row in report['rows']
+    }
+    assert ('Shell sections', 'ChangeMe', 'poisson') in rows
+    assert ('Shell elements', 'Add', 'entity') in rows
+    html = export_model_diff(before, after, tmp_path / 'shell.html').read_text()
+    payload = html.split('id="modelDiffData" type="application/json">', 1)[1].split(
+        '</script>', 1
+    )[0]
+    assert json.loads(payload) == report
+    assert 'https://' not in html
+    assert '<script src=' not in html
+
+
+def test_native_brick_edges_and_semantic_diff() -> None:
+    before, after = _native_models('bricks')
+    report = build_model_diff(before, after)
+    geometry = report['geometry']
+    assert len(geometry['segments']) == 7 * 12
+    for status in ('before', 'after'):
+        edges = [
+            edge
+            for edge in geometry['segments']
+            if edge['name'] == 'Move' and edge['status'] == status
+        ]
+        assert len(edges) == 12
+        assert all(
+            edge['element_type'] == 'stdBrick'
+            and edge['property_kind'] == 'material'
+            for edge in edges
+        )
+        assert {(edge['start'], edge['end']) for edge in edges} == {
+            (f'Move-N{i}', f'Move-N{j}')
+            for i, j in [
+                (0, 1),
+                (1, 2),
+                (2, 3),
+                (3, 0),
+                (4, 5),
+                (5, 6),
+                (6, 7),
+                (7, 4),
+                (0, 4),
+                (1, 5),
+                (2, 6),
+                (3, 7),
+            ]
+        }
+        # Translation affects every endpoint, not just the first edge.
+        node_lookup = {
+            n['name']: n['coordinates']
+            for n in (before if status == 'before' else after)['nodes']
+        }
+        assert all(
+            edge['points'] == [node_lookup[edge['start']], node_lookup[edge['end']]]
+            for edge in edges
+        )
+    assert geometry['affected_members'] == [
+        {
+            'name': 'Move',
+            'element_type': 'stdBrick',
+            'reasons': ['connected node moved'],
+        },
+        {
+            'name': 'Property',
+            'element_type': 'stdBrick',
+            'reasons': ['references changed material'],
+        },
+    ]
+    rows = {
+        (row['category'], row['identity'], row['field']) for row in report['rows']
+    }
+    assert ('Solid materials', 'ChangeMe', 'poisson') in rows
+    assert ('Brick elements', 'Remove', 'entity') in rows
+    incompatible = build_model_diff(before, _native_models('shells')[0])
+    assert not incompatible['compatible']
+    assert incompatible['geometry'] is None
+
+
+def test_native_direct_property_assignment_and_order_change() -> None:
+    before, _ = _native_models('shells')
+    after = deepcopy(before)
+    after['shells'][0]['section'] = 'ChangeMe'
+    after['shells'][1]['nodes'] = (
+        after['shells'][1]['nodes'][1:] + after['shells'][1]['nodes'][:1]
+    )
+    geometry = build_model_diff(before, after)['geometry']
+    assert not geometry['affected_members']
+    changed = [edge for edge in geometry['segments'] if edge['name'] == 'Remain']
+    assert len(changed) == 8
+    assert {
+        edge['property_name'] for edge in changed if edge['status'] == 'before'
+    } == {'S'}
+    assert {
+        edge['property_name'] for edge in changed if edge['status'] == 'after'
+    } == {'ChangeMe'}
+    assert (
+        len([edge for edge in geometry['segments'] if edge['name'] == 'Remove']) == 8
+    )

@@ -56,6 +56,19 @@ UnitSystem = Annotated[
 ]
 Positive = Annotated[FiniteFloat, Field(gt=0)]
 Nonnegative = Annotated[FiniteFloat, Field(ge=0)]
+Poisson = Annotated[FiniteFloat, Field(gt=-1, lt=0.5)]
+ModelDimension = Literal['2D Frame', '3D Frame', '3D Solid']
+
+
+def model_dimensions(dimensionality: ModelDimension) -> tuple[int, int]:
+    """Return coordinate and displacement vector lengths, respectively."""
+    return (
+        (2, 3)
+        if dimensionality == '2D Frame'
+        else (3, 6)
+        if dimensionality == '3D Frame'
+        else (3, 3)
+    )
 
 
 class JsonModel(BaseModel):
@@ -98,6 +111,39 @@ class BeamInput(JsonModel):
     section: Name
     transf_type: Literal['Linear', 'PDelta', 'Corotational'] = 'Linear'
     angle: FiniteFloat = 0.0
+
+
+class ShellSectionInput(JsonModel):
+    """Elastic isotropic membrane-plate section with no implicit mass."""
+
+    name: Name
+    e_mod: Positive
+    poisson: Poisson
+    thickness: Positive
+
+
+class ShellInput(JsonModel):
+    """ShellMITC4 with a planar convex quadrilateral in boundary order."""
+
+    name: Name
+    nodes: list[Name] = Field(min_length=4, max_length=4)
+    section: Name
+
+
+class SolidMaterialInput(JsonModel):
+    """Elastic isotropic three-dimensional material."""
+
+    name: Name
+    e_mod: Positive
+    poisson: Poisson
+
+
+class BrickInput(JsonModel):
+    """stdBrick with four positively ordered lower and four upper corners."""
+
+    name: Name
+    nodes: list[Name] = Field(min_length=8, max_length=8)
+    material: Name
 
 
 class SupportInput(JsonModel):
@@ -376,7 +422,7 @@ class ModelInput(JsonModel):
     """
 
     name: Name
-    dimensionality: Literal['2D Frame', '3D Frame']
+    dimensionality: ModelDimension
     units: UnitSystem
     reference_grids: list[ReferenceGridInput] = Field(
         default_factory=list, max_length=3
@@ -386,6 +432,14 @@ class ModelInput(JsonModel):
         default_factory=list, max_length=MAX_SECTIONS
     )
     beams: list[BeamInput] = Field(default_factory=list, max_length=MAX_BEAMS)
+    shell_sections: list[ShellSectionInput] = Field(
+        default_factory=list, max_length=MAX_SECTIONS
+    )
+    shells: list[ShellInput] = Field(default_factory=list, max_length=MAX_BEAMS)
+    solid_materials: list[SolidMaterialInput] = Field(
+        default_factory=list, max_length=MAX_SECTIONS
+    )
+    bricks: list[BrickInput] = Field(default_factory=list, max_length=MAX_BEAMS)
     supports: list[SupportInput] = Field(default_factory=list, max_length=MAX_NODES)
     load_patterns: list[LoadPatternInput] = Field(
         default_factory=list, max_length=MAX_LOAD_PATTERNS
@@ -422,8 +476,7 @@ class ModelInput(JsonModel):
         ):
             msg = '2D models support only X and Z reference grids.'
             raise ValueError(msg)
-        ndm = 2 if self.dimensionality == '2D Frame' else 3
-        ndf = 3 if self.dimensionality == '2D Frame' else 6
+        ndm, ndf = model_dimensions(self.dimensionality)
         node_names = _unique([node.name for node in self.nodes], 'Node')
         section_names = _unique(
             [section.name for section in self.sections], 'Section'
@@ -437,12 +490,65 @@ class ModelInput(JsonModel):
 
         self._validate_sections()
         self._validate_beams(node_names, section_names, coordinates)
+        self._validate_native_elements(node_names, coordinates)
         self._validate_load_cases(node_names, beam_names, ndm, ndf)
         self._validate_combinations(case_names)
         self._validate_dynamic_cases(node_names, case_names, ndm, ndf)
         return self
 
+    def _validate_native_elements(
+        self, node_names: set[str], coordinates: dict[str, list[float]]
+    ) -> None:
+        from osmg.app.element_geometry import (  # noqa: PLC0415
+            validate_brick,
+            validate_shell,
+        )
+
+        if self.dimensionality != '3D Frame' and (
+            self.shells or self.shell_sections
+        ):
+            msg = 'Shells and shell sections require a 3D Frame model.'
+            raise ValueError(msg)
+        if self.dimensionality != '3D Solid' and (
+            self.bricks or self.solid_materials
+        ):
+            msg = 'Bricks and solid materials require a 3D Solid model.'
+            raise ValueError(msg)
+        if self.dimensionality == '3D Solid' and (self.beams or self.sections):
+            msg = '3D Solid models cannot contain frame beams or sections.'
+            raise ValueError(msg)
+        _unique(
+            [item.name for item in [*self.beams, *self.shells, *self.bricks]],
+            'Element',
+        )
+        shell_sections = _unique(
+            [section.name for section in self.shell_sections], 'Shell section'
+        )
+        solid_materials = _unique(
+            [material.name for material in self.solid_materials], 'Solid material'
+        )
+        connectivity: set[frozenset[str]] = set()
+        for element in [*self.shells, *self.bricks]:
+            _unique(element.nodes, f'Node in {element.name!r}')
+            for name in element.nodes:
+                _reference(name, node_names, 'native element node')
+            connected = frozenset(element.nodes)
+            if connected in connectivity:
+                msg = f'Element {element.name!r} duplicates an existing native element connection.'
+                raise ValueError(msg)
+            connectivity.add(connected)
+            points = [coordinates[name] for name in element.nodes]
+            if isinstance(element, ShellInput):
+                _reference(element.section, shell_sections, 'shell section')
+                validate_shell(points)
+            else:
+                _reference(element.material, solid_materials, 'solid material')
+                validate_brick(points)
+
     def _validate_size(self) -> None:
+        if len(self.beams) + len(self.shells) + len(self.bricks) > MAX_BEAMS:
+            msg = f'Model exceeds {MAX_BEAMS} elements.'
+            raise ValueError(msg)
         if (
             sum(
                 len(group.loads) + len(group.member_loads)
@@ -644,8 +750,6 @@ class AnalyzeRequest(ModelInput):
     """
 
     nodes: list[NodeInput] = Field(min_length=2, max_length=MAX_NODES)
-    sections: list[SectionInput] = Field(min_length=1, max_length=MAX_SECTIONS)
-    beams: list[BeamInput] = Field(min_length=1, max_length=MAX_BEAMS)
     supports: list[SupportInput] = Field(min_length=1, max_length=MAX_NODES)
     cases: list[CaseInput] = Field(min_length=1, max_length=MAX_CASES)
     case_name: Name
@@ -667,8 +771,13 @@ class AnalyzeRequest(ModelInput):
         if len(self.nodes) * self.steps > MAX_NODE_STEPS:
             msg = f'Number of nodes times steps exceeds {MAX_NODE_STEPS}.'
             raise ValueError(msg)
-        if len(self.beams) * self.steps > MAX_MEMBER_STEPS:
-            msg = f'Number of beams times steps exceeds {MAX_MEMBER_STEPS}.'
+        if not (self.beams or self.shells or self.bricks):
+            msg = 'At least one supported element is required.'
+            raise ValueError(msg)
+        if (
+            len(self.beams) + len(self.shells) + len(self.bricks)
+        ) * self.steps > MAX_MEMBER_STEPS:
+            msg = f'Number of elements times steps exceeds {MAX_MEMBER_STEPS}.'
             raise ValueError(msg)
         return self
 
@@ -734,6 +843,11 @@ class ResultStep(JsonModel):
     displacements: dict[str, list[FiniteFloat]]
     reactions: dict[str, list[FiniteFloat]]
     member_forces: dict[str, MemberEndActions] = Field(default_factory=dict)
+    # Global native resisting nodal actions, keyed by element and node names.
+    # Six force/moment components per shell node, three force components per brick node.
+    element_nodal_actions: dict[str, dict[str, list[FiniteFloat]]] = Field(
+        default_factory=dict
+    )
 
 
 class AnalysisProvenance(JsonModel):

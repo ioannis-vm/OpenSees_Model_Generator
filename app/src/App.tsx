@@ -6,6 +6,12 @@ import {
   type MouseEvent,
 } from "react";
 import Viewport from "./Viewport";
+import NativeElementsDialog from "./NativeElementsDialog";
+import NativeMeshDialog from "./NativeMeshDialog";
+import NativeElementResults from "./NativeElementResults";
+import { hasNativeElements, hasNativeProperties, nativeElementNodeReferences } from "./nativeModel";
+import shellExample from "../../examples/studio_shell.osmg.json";
+import solidExample from "../../examples/studio_solid.osmg.json";
 import BuildingTemplateDialog from "./BuildingTemplateDialog";
 import BulkModelDialog from "./BulkModelDialog";
 import CatalogDialog from "./CatalogDialog";
@@ -91,6 +97,7 @@ const labels: Record<Page, string> = {
   nodes: "Nodes",
   sections: "Sections",
   members: "Members",
+  native: "Native elements",
   supports: "Supports",
   loads: "Load cases",
   patterns: "Load patterns",
@@ -103,6 +110,7 @@ const glyphs: Record<Page, string> = {
   nodes: "⬡",
   sections: "▰",
   members: "╱",
+  native: "▱",
   supports: "△",
   loads: "↓",
   patterns: "▤",
@@ -326,6 +334,8 @@ export default function App() {
     | "building-template"
     | "bulk"
     | "reference-grid"
+    | "native-elements"
+    | "native-mesh"
     | "catalog"
     | null
   >(null);
@@ -380,7 +390,7 @@ export default function App() {
       old &&
       (old.kind === "node"
         ? p.nodes.some((n) => n.name === old.name)
-        : p.beams.some((b) => b.name === old.name))
+        : viewModel(p).elements.some((element) => element.name === old.name))
         ? old
         : null,
     );
@@ -473,6 +483,11 @@ export default function App() {
   const activeStep = result?.steps[step];
   const currentModel = result?.model || viewModel(project);
   const isPlanar = project.dimensionality === "2D Frame";
+  const isSolid = project.dimensionality === "3D Solid";
+  const continuumModel = isSolid || hasNativeElements(project);
+  const hasMeshProperty = isSolid ? !!project.solid_materials?.length : !!project.shell_sections?.length;
+  const nativeElements = [...(project.shells ?? []), ...(project.bricks ?? [])];
+  const selectedBeam = selection?.kind === "element" && project.beams.some(b => b.name === selection.name);
   const normalAxis = workPlane === "XY" ? "Z" : workPlane === "XZ" ? "Y" : "X";
   const normalDatums = project.reference_grids?.find(
     (grid) => grid.axis === normalAxis,
@@ -497,7 +512,7 @@ export default function App() {
   }, [project.dimensionality]);
   function changeDrawMode(mode: "select" | "node" | "beam") {
     if (mode !== "select" && running) return;
-    if (mode === "beam" && !selectedDrawSection) {
+    if (mode === "beam" && (isSolid || !selectedDrawSection)) {
       fail("Define an elastic section before drawing members.");
       return;
     }
@@ -539,6 +554,10 @@ export default function App() {
     message = "Model edited · run analysis to refresh results",
   ) {
     if (running) return;
+    if (hasNativeElements(p) || hasNativeProperties(p) || p.dimensionality === "3D Solid") {
+      try { validateProject(p); }
+      catch (e) { fail(e); return; }
+    }
     const current = historyRef.current;
     const next = commitDocument(
       current,
@@ -601,6 +620,8 @@ export default function App() {
         start: b.start === old ? name : b.start,
         end: b.end === old ? name : b.end,
       }));
+      if (project.shells) p.shells = project.shells.map(e => ({...e, nodes:e.nodes.map(node => node === old ? name : node)}));
+      if (project.bricks) p.bricks = project.bricks.map(e => ({...e, nodes:e.nodes.map(node => node === old ? name : node)}));
       p.supports = project.supports.map((s) => ({
         ...s,
         node: s.node === old ? name : s.node,
@@ -671,6 +692,23 @@ export default function App() {
     p.cases = [{ name: "DEAD", loads: [] }];
     replaceDocument(makeDocument(p), "New empty model");
   }
+  function newSolidProject() {
+    if (running || !confirmReplacement("Create a new solid model")) return;
+    const p: Project = { name:"Untitled solid model", dimensionality:"3D Solid", units:project.units,
+      nodes:[], sections:[], beams:[], supports:[], cases:[{name:"STATIC",loads:[]}],
+      solid_materials:[], bricks:[] };
+    replaceDocument(makeDocument(p), "New solid model · 3 translational DOFs");
+    setPage("native");
+  }
+  function loadNativeExample(kind: "shell" | "solid") {
+    if (running || !confirmReplacement("Load the " + kind + " example")) return;
+    try {
+      const decoded = parseProjectFile(JSON.stringify(kind === "shell" ? shellExample : solidExample));
+      replaceDocument(makeDocument(decoded.document.project, {caseName:"Axial",steps:2}),
+        "Native " + kind + " verification example loaded");
+      setPage("native");
+    } catch (e) { fail(e); }
+  }
   function reset() {
     if (running || !confirmReplacement("Load the example model")) return;
     replaceDocument(makeDocument(makeExample()), "Example loaded");
@@ -719,7 +757,7 @@ export default function App() {
   function openMemberDemand(name?: string) {
     const target =
       name ?? (selection?.kind === "element" ? selection.name : undefined);
-    if (!result || !target) {
+    if (!result || !target || !project.beams.some(b=>b.name===target)) {
       fail("Run the analysis and select a member to inspect section demands.");
       return;
     }
@@ -780,8 +818,8 @@ export default function App() {
         throw Error(
           "Define and select a static load case before running analysis.",
         );
-      if (!project.nodes.length || !project.beams.length)
-        throw Error("Create at least one beam and its nodes before analysis.");
+      if (!project.nodes.length || (!project.beams.length && !hasNativeElements(project)))
+        throw Error("Create at least one frame, shell or brick element and its nodes before analysis.");
       if (!Number.isInteger(steps) || steps < 1 || steps > 100)
         throw Error("Choose 1–100 static load steps.");
       setDrawMode("select");
@@ -916,7 +954,7 @@ export default function App() {
   const choose = (s: Selection | null) => {
     setSelection(s);
     if (s && page !== "results")
-      setPage(s.kind === "node" ? "nodes" : "members");
+      setPage(s.kind === "node" ? "nodes" : nativeElements.some(e=>e.name===s.name) ? "native" : "members");
   };
   function openContext(s: Selection, x: number, y: number) {
     if (running) return;
@@ -935,6 +973,7 @@ export default function App() {
     if (s.kind === "node") {
       if (
         project.beams.some((b) => b.start === s.name || b.end === s.name) ||
+        nativeElementNodeReferences(project,s.name).length > 0 ||
         project.supports.some((r) => r.node === s.name) ||
         loadOwners(project).some((c) =>
           c.loads.some((l) => l.node === s.name),
@@ -944,7 +983,7 @@ export default function App() {
         )
       ) {
         fail(
-          "Remove members, supports and loads referencing this node first (including mass assignments).",
+          "Remove members, native elements, supports and loads referencing this node first (including mass assignments).",
         );
         return;
       }
@@ -964,6 +1003,8 @@ export default function App() {
       edit({
         ...project,
         beams: project.beams.filter((b) => b.name !== s.name),
+        ...(project.shells ? {shells:project.shells.filter(e=>e.name!==s.name)} : {}),
+        ...(project.bricks ? {bricks:project.bricks.filter(e=>e.name!==s.name)} : {}),
       });
     }
     setSelection(null);
@@ -1151,8 +1192,9 @@ export default function App() {
   }
   function editObject(s: Selection) {
     choose(s);
-    setPage(s.kind === "node" ? "nodes" : "members");
+    setPage(s.kind === "node" ? "nodes" : nativeElements.some(e=>e.name===s.name) ? "native" : "members");
     if (s.kind === "element") {
+      if(nativeElements.some(e=>e.name===s.name)) {setDialog("native-elements");return;}
       setMemberDialogName(s.name);
       setDialog("member");
       return;
@@ -1178,6 +1220,7 @@ export default function App() {
     choose({ kind: "node", name });
   };
   const addSection = () => {
+    if(isSolid) {fail("Define a solid material in Native elements instead.");return;}
     let name = nextName("S", sectionNames);
     edit({
       ...project,
@@ -1196,13 +1239,14 @@ export default function App() {
     });
   };
   const addBeam = () => {
+    if(isSolid) {fail("Frame beams are not compatible with 3D Solid models.");return;}
     if (nodeNames.length < 2 || !sectionNames.length) {
       fail("Create two nodes and an elastic section first.");
       return;
     }
     let name = nextName(
       "B",
-      project.beams.map((b) => b.name),
+      [...project.beams.map((b) => b.name), ...nativeElements.map(e=>e.name)],
     );
     edit({
       ...project,
@@ -1294,6 +1338,7 @@ export default function App() {
     nodes: project.nodes.length,
     sections: project.sections.length,
     members: project.beams.length,
+    native: nativeElements.length,
     supports: project.supports.length,
     loads: project.cases.length,
     patterns: patterns.length,
@@ -1309,9 +1354,11 @@ export default function App() {
     page === "nodes"
       ? addNode
       : page === "sections"
-        ? addSection
+        ? isSolid ? undefined : addSection
         : page === "members"
-          ? addBeam
+          ? isSolid ? undefined : addBeam
+          : page === "native" && !isPlanar
+            ? () => setDialog("native-elements")
           : page === "supports"
             ? addSupport
             : page === "loads"
@@ -1393,7 +1440,7 @@ export default function App() {
             <strong>Uniform member loads</strong>
             <span>Global force per unit length · additive rows</span>
           </div>
-          <button className="add" onClick={addMember}>
+          <button className="add" disabled={!project.beams.length} onClick={addMember}>
             + Uniform member load
           </button>
         </div>
@@ -1567,6 +1614,25 @@ export default function App() {
             </tr>
           ))}
         </Table>
+      );
+    if (page === "native")
+      return (
+        <>
+          <p className="table-note">ShellMITC4 requires a 3D Frame model and four ordered planar convex nodes. stdBrick requires a separate 3D Solid model and eight ordered rectangular corner nodes. Edit explicit properties and connectivity; no automatic mesh or self-weight.</p>
+          <Table heads={["Element","Native type","Property","Ordered connected nodes",""]}>
+            {nativeElements.map(e => (
+              <tr key={e.name} className={selection?.name===e.name?"selected":""}
+                onClick={()=>setSelection({kind:"element",name:e.name})}
+                onContextMenu={event=>tableContext(event,{kind:"element",name:e.name})}>
+                <td>{e.name}</td><td>{"section" in e ? "ShellMITC4" : "stdBrick"}</td>
+                <td>{"section" in e ? e.section : e.material}</td><td>{e.nodes.join(", ")}</td>
+                <td><Delete label={e.name} action={()=>deleteObject({kind:"element",name:e.name})}/></td>
+              </tr>
+            ))}
+          </Table>
+          {!nativeElements.length && <p className="table-note">Define a shell section or solid material, then select ordered existing nodes using Native elements.</p>}
+          <button className="add" disabled={!hasMeshProperty || isPlanar} onClick={()=>setDialog("native-mesh")}>Generate structured mesh…</button>
+        </>
       );
     if (page === "members")
       return (
@@ -1893,9 +1959,11 @@ export default function App() {
         </>
       );
     if (page === "sequences")
-      return <SequenceEditor project={project} onEdit={edit} onError={fail} />;
+      return continuumModel
+        ? <p className="table-note">Retained-state sequence execution is currently supported for frame-only models. Native shell/solid elements support independent static cases.</p>
+        : <SequenceEditor project={project} onEdit={edit} onError={fail} />;
     if (page === "dynamics")
-      return (
+      return continuumModel ? <p className="table-note">Modal and response spectrum execution currently supports frame-only models. Native shell/solid elements support independent static cases.</p> : (
         <DynamicsEditor
           project={project}
           tab={dynamicsTab}
@@ -1976,7 +2044,12 @@ export default function App() {
             shortcut: "Ctrl+S",
           },
         ],
-        [{ label: "Load example", onClick: reset, disabled: running }],
+        [
+          { label: "Load example", onClick: reset, disabled: running },
+          { label: "Load shell example", onClick: () => loadNativeExample("shell"), disabled: running },
+          { label: "Load solid example", onClick: () => loadNativeExample("solid"), disabled: running },
+          { label: "New solid model…", onClick: newSolidProject, disabled: running },
+        ],
         [
           {
             label: "Version history…",
@@ -2059,7 +2132,7 @@ export default function App() {
           {
             label: "Draw member",
             onClick: () => changeDrawMode("beam"),
-            disabled: running,
+            disabled: running || isSolid,
             checked: activeDrawMode === "beam",
           },
         ],
@@ -2101,9 +2174,11 @@ export default function App() {
           {
             label: "Static sequences",
             onClick: () => setPage("sequences"),
+            disabled: continuumModel,
           },
           {
             label: "Mass sources",
+            disabled: continuumModel,
             onClick: () => {
               setPage("dynamics");
               setDynamicsTab("mass");
@@ -2111,6 +2186,7 @@ export default function App() {
           },
           {
             label: "Modal cases",
+            disabled: continuumModel,
             onClick: () => {
               setPage("dynamics");
               setDynamicsTab("modal");
@@ -2118,6 +2194,7 @@ export default function App() {
           },
           {
             label: "Response spectra",
+            disabled: continuumModel,
             onClick: () => {
               setPage("dynamics");
               setDynamicsTab("spectrum");
@@ -2128,11 +2205,21 @@ export default function App() {
             onClick: () => setDialog("reference-grid"),
             disabled: running,
           },
-          { label: "Elastic sections", onClick: () => setPage("sections") },
+          {
+            label: "Native elements…",
+            onClick: () => setDialog("native-elements"),
+            disabled: running || isPlanar,
+          },
+          {
+            label: "Native structured mesh…",
+            onClick: () => setDialog("native-mesh"),
+            disabled: running || isPlanar || !hasMeshProperty,
+          },
+          { label: "Elastic sections", onClick: () => setPage("sections"), disabled:isSolid },
           {
             label: "Import W-shape from catalog…",
             onClick: () => setDialog("catalog"),
-            disabled: running,
+            disabled: running || isSolid,
           },
           { label: "Supports", onClick: () => setPage("supports") },
         ],
@@ -2167,7 +2254,7 @@ export default function App() {
             onClick: () =>
               selection?.kind === "element" && assignMemberLoad(selection.name),
             disabled:
-              selection?.kind !== "element" ||
+              !selectedBeam ||
               running ||
               hasPatternFactors(activeCase),
           },
@@ -2189,7 +2276,7 @@ export default function App() {
               selection?.kind === "element" &&
               assignPatternMember(selection.name),
             disabled:
-              !activePattern || selection?.kind !== "element" || running,
+              !activePattern || !selectedBeam || running,
           },
         ],
       ],
@@ -2211,7 +2298,7 @@ export default function App() {
           {
             label: "Run static sequence…",
             onClick: () => setPage("sequences"),
-            disabled: running || !project.sequence_cases?.length,
+            disabled: running || continuumModel || !project.sequence_cases?.length,
           },
           {
             label: "Run analysis",
@@ -2248,7 +2335,7 @@ export default function App() {
           {
             label: "Show member force diagram…",
             onClick: () => openMemberDemand(),
-            disabled: !result || selection?.kind !== "element",
+            disabled: !result || !selectedBeam,
           },
         ],
       ],
@@ -2373,7 +2460,7 @@ export default function App() {
           <Dropdown
             label="Dimensionality"
             value={project.dimensionality}
-            options={["2D Frame", "3D Frame"]}
+            options={["2D Frame", "3D Frame", "3D Solid"]}
             onChange={(v) => {
               if (running) return;
               if (
@@ -2394,8 +2481,8 @@ export default function App() {
                 )
               )
                 return;
-              edit(changeDimension(project, v as Dimension));
-              setSelection(null);
+              try {edit(changeDimension(project, v as Dimension));setSelection(null);}
+              catch(e) {fail(e);}
             }}
           />
         </label>
@@ -2446,7 +2533,7 @@ export default function App() {
         </label>
         <span className="ribbon-info">
           {activeCase
-            ? "Linear elastic static · consistent units"
+            ? "Independent native static · consistent units"
             : "Define a static load case to run analysis"}
         </span>
       </div>
@@ -2554,7 +2641,7 @@ export default function App() {
               </button>
               <button
                 aria-pressed={activeDrawMode === "beam"}
-                disabled={running}
+                disabled={running || isSolid}
                 onClick={() => changeDrawMode("beam")}
               >
                 ╱ Member
@@ -2722,7 +2809,7 @@ export default function App() {
                       ? "Case " + activeCase.name + " · "
                       : ""}
               {project.units} · {project.nodes.length} nodes ·{" "}
-              {project.beams.length} members
+              {project.beams.length} members{nativeElements.length ? " · " + nativeElements.length + " native elements" : ""}
             </span>
           </div>
           <section className="editor">
@@ -2742,7 +2829,7 @@ export default function App() {
                     ? "Nodal load"
                     : page === "members"
                       ? "Member"
-                      : labels[page].slice(0, -1)}
+                      : page === "native" ? "Edit native elements" : labels[page].slice(0, -1)}
                 </button>
               )}
               {page === "results" && result && (
@@ -2776,9 +2863,10 @@ export default function App() {
           <div className="inspector-note">
             <strong>Analysis scope</strong>
             <p>
-              Elastic frame members · independent and retained-state static,
-              linear modal and SRSS analysis. Coordinates, properties, loads
-              and results use the declared consistent unit system. No design checks.
+              {continuumModel
+                ? "Native shell/solid independent static cases. No modal, sequence or response combinations for these elements yet."
+                : "Elastic frame members · independent and retained-state static, linear modal and SRSS analysis."}
+              {" "}Coordinates, properties, loads and results use the declared consistent unit system. No design checks.
             </p>
           </div>
         </aside>
@@ -2835,7 +2923,7 @@ export default function App() {
               </button>
             </>
           )}
-          {context.selection.kind === "element" && (
+          {context.selection.kind === "element" && project.beams.some(b=>b.name===context.selection.name) && (
             <button
               role="menuitem"
               disabled={hasPatternFactors(activeCase)}
@@ -2852,7 +2940,7 @@ export default function App() {
                 : "Assign global UDL"}
             </button>
           )}
-          {activePattern && (
+          {activePattern && (context.selection.kind === "node" || project.beams.some(b=>b.name===context.selection.name)) && (
             <button
               role="menuitem"
               onClick={() => {
@@ -2865,7 +2953,7 @@ export default function App() {
               ↓ Assign load to pattern {activePattern.name}
             </button>
           )}
-          {result && context.selection.kind === "element" && (
+          {result && context.selection.kind === "element" && project.beams.some(b=>b.name===context.selection.name) && (
             <button
               role="menuitem"
               onClick={() => {
@@ -2898,6 +2986,14 @@ export default function App() {
             × Delete object
           </button>
         </div>
+      )}
+      {dialog === "native-mesh" && (
+        <NativeMeshDialog project={project} onCancel={()=>setDialog(null)}
+          onApply={(model)=>{validateProject(model);edit(model,undefined,"Native structured mesh created");setPage("native");setDrawMode("select");setDialog(null);}} />
+      )}
+      {dialog === "native-elements" && (
+        <NativeElementsDialog project={project} onCancel={()=>setDialog(null)}
+          onApply={(model)=>{validateProject(model);edit(model,undefined,"Native element model edited");setPage("native");setDialog(null);}} />
       )}
       {dialog === "reference-grid" && (
         <GridDialog
@@ -3173,8 +3269,10 @@ function ResultsTable({
   const [kind, setKind] = useState<ResultKind>("displacements");
   const hasMember =
     !!step.member_forces && Object.keys(step.member_forces).length > 0;
+  const hasNative = !!step.element_nodal_actions && Object.keys(step.element_nodal_actions).length > 0;
   const activeKind =
-    kind === "member_forces" && !hasMember ? "displacements" : kind;
+    (kind === "member_forces" && !hasMember) || (kind === "element_nodal_actions" && !hasNative) ? "displacements" : kind;
+  const selectedFrame = selected?.kind === "element" && project.beams.some(b=>b.name===selected.name);
   const components = forceComponents(project.dimensionality),
     heads =
       activeKind === "displacements"
@@ -3208,6 +3306,10 @@ function ResultsTable({
         >
           Member end actions
         </button>
+        <button className={activeKind === "element_nodal_actions" ? "active" : ""}
+          disabled={!hasNative} onClick={()=>setKind("element_nodal_actions")}>
+          Native element nodal actions
+        </button>
         <span>{result.unit_system} · unscaled</span>
         <button
           className="result-export"
@@ -3217,9 +3319,9 @@ function ResultsTable({
         </button>
         <button onClick={onExportRecord}>Analysis JSON</button>
         <button
-          disabled={selected?.kind !== "element"}
+          disabled={!selectedFrame}
           title={
-            selected?.kind !== "element"
+            !selectedFrame
               ? "Select a member in the viewport or end action table"
               : undefined
           }
@@ -3232,7 +3334,9 @@ function ResultsTable({
         {result.case_name} · recorded step {stepIndex + 1} ·{" "}
         {resultConvention[activeKind]}
       </div>
-      {activeKind === "member_forces" ? (
+      {activeKind === "element_nodal_actions" ? (
+        <NativeElementResults project={project} result={result} step={step} selection={selected} onSelect={onSelect}/>
+      ) : activeKind === "member_forces" ? (
         <Table heads={["Member", "End", ...components]}>
           {Object.entries(step.member_forces ?? {}).flatMap(([name, actions]) =>
             (["i", "j"] as const).map((end) => (
@@ -3334,7 +3438,17 @@ function Inspector({
     );
   if (selection.kind === "element") {
     const member = project.beams.find((b) => b.name === selection.name);
-    if (!member) return <div className="empty">Object not found</div>;
+    if (!member) {
+      const native = [...(project.shells ?? []),...(project.bricks ?? [])].find(e=>e.name===selection.name);
+      if (!native) return <div className="empty">Object not found</div>;
+      return <>
+        <h2>{native.name}</h2>
+        <span className="type-tag">{"section" in native ? "ShellMITC4" : "stdBrick"}</span>
+        <dl><dt>Property</dt><dd>{"section" in native ? native.section : native.material}</dd>
+          <dt>Ordered nodes</dt><dd>{native.nodes.join(", ")}</dd></dl>
+        {result?.steps[step]?.element_nodal_actions?.[native.name] && <p>Native global nodal resisting actions are available on the Results tab; not section stress or a frame diagram.</p>}
+      </>;
+    }
     const actions = result?.steps[step]?.member_forces?.[member.name];
     return (
       <>

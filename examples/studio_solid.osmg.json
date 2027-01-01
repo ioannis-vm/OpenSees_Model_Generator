@@ -1,0 +1,199 @@
+{
+  "name": "Elastic solid brick patch",
+  "dimensionality": "3D Solid",
+  "units": "consistent",
+  "nodes": [
+    {
+      "name": "N0",
+      "coordinates": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "N1",
+      "coordinates": [
+        1,
+        0,
+        0
+      ]
+    },
+    {
+      "name": "N2",
+      "coordinates": [
+        1,
+        1,
+        0
+      ]
+    },
+    {
+      "name": "N3",
+      "coordinates": [
+        0,
+        1,
+        0
+      ]
+    },
+    {
+      "name": "N4",
+      "coordinates": [
+        0,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "N5",
+      "coordinates": [
+        1,
+        0,
+        2
+      ]
+    },
+    {
+      "name": "N6",
+      "coordinates": [
+        1,
+        1,
+        2
+      ]
+    },
+    {
+      "name": "N7",
+      "coordinates": [
+        0,
+        1,
+        2
+      ]
+    }
+  ],
+  "supports": [
+    {
+      "node": "N0",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "N1",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "N2",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "N3",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "N4",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "N5",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "N6",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "N7",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "Axial",
+      "loads": [
+        {
+          "node": "N4",
+          "values": [
+            0,
+            0,
+            0.25
+          ]
+        },
+        {
+          "node": "N5",
+          "values": [
+            0,
+            0,
+            0.25
+          ]
+        },
+        {
+          "node": "N6",
+          "values": [
+            0,
+            0,
+            0.25
+          ]
+        },
+        {
+          "node": "N7",
+          "values": [
+            0,
+            0,
+            0.25
+          ]
+        }
+      ]
+    }
+  ],
+  "solid_materials": [
+    {
+      "name": "M",
+      "e_mod": 2000,
+      "poisson": 0
+    }
+  ],
+  "bricks": [
+    {
+      "name": "Panel",
+      "nodes": [
+        "N0",
+        "N1",
+        "N2",
+        "N3",
+        "N4",
+        "N5",
+        "N6",
+        "N7"
+      ],
+      "material": "M"
+    }
+  ]
+}

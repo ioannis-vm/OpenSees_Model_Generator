@@ -18,6 +18,12 @@ _COLLECTION_LABELS = {
     'nodes': 'Nodes',
     'beams': 'Members',
     'sections': 'Sections',
+    'reference_grids': 'Reference grids / levels',
+    'sequence_cases': 'Static sequences',
+    'shell_sections': 'Shell sections',
+    'shells': 'Shell elements',
+    'solid_materials': 'Solid materials',
+    'bricks': 'Brick elements',
     'supports': 'Supports',
     'load_patterns': 'Load patterns',
     'cases': 'Load cases',
@@ -182,6 +188,87 @@ def _status(
     return None if prior else 'unchanged'
 
 
+_SHELL_EDGES = ((0, 1), (1, 2), (2, 3), (3, 0))
+_BRICK_EDGES = (
+    (0, 1),
+    (1, 2),
+    (2, 3),
+    (3, 0),
+    (4, 5),
+    (5, 6),
+    (6, 7),
+    (7, 4),
+    (0, 4),
+    (1, 5),
+    (2, 6),
+    (3, 7),
+)
+
+
+def _native_segments(
+    collection: str,
+    before: dict[str, Any],
+    after: dict[str, Any],
+    collections: dict[str, Any],
+    moved: set[str],
+    old_nodes: dict[str, Any],
+    new_nodes: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    changes = collections[collection]
+    shell = collection == 'shells'
+    property_key = 'section' if shell else 'material'
+    property_collection = 'shell_sections' if shell else 'solid_materials'
+    element_type = 'ShellMITC4' if shell else 'stdBrick'
+    edges = _SHELL_EDGES if shell else _BRICK_EDGES
+    old_elements = {item['name']: item for item in before[collection]}
+    new_elements = {item['name']: item for item in after[collection]}
+    affected: dict[str, list[str]] = {}
+    for name in sorted(
+        (old_elements.keys() & new_elements.keys()) - changes['changed'].keys()
+    ):
+        member = new_elements[name]
+        reasons = []
+        if set(member['nodes']) & moved:
+            reasons.append('connected node moved')
+        if member[property_key] in collections[property_collection]['changed']:
+            reasons.append(f'references changed {property_key}')
+        if reasons:
+            affected[name] = reasons
+    changed = set(changes['changed']) | set(affected)
+    segments = []
+    for version, elements, lookup in (
+        ('before', old_elements, old_nodes),
+        ('after', new_elements, new_nodes),
+    ):
+        for name, member in elements.items():
+            status = _status(name, changes, changed, prior=version == 'before')
+            if status is None:
+                continue
+            for i, j in edges:
+                start, end = member['nodes'][i], member['nodes'][j]
+                segments.append(
+                    {
+                        'name': name,
+                        'element_type': element_type,
+                        'status': status,
+                        'version': version,
+                        'property_kind': property_key,
+                        'property_name': member[property_key],
+                        'start': start,
+                        'end': end,
+                        'points': [
+                            _xyz(lookup[start]['coordinates']),
+                            _xyz(lookup[end]['coordinates']),
+                        ],
+                        'reason': ', '.join(affected.get(name, [])),
+                    }
+                )
+    return segments, [
+        {'name': name, 'element_type': element_type, 'reasons': reasons}
+        for name, reasons in affected.items()
+    ]
+
+
 def _geometry(
     before: dict[str, Any], after: dict[str, Any], report: dict[str, Any]
 ) -> dict[str, Any]:
@@ -226,6 +313,9 @@ def _geometry(
                     'status': status,
                     'version': version,
                     'section': member['section'],
+                    'element_type': 'Frame',
+                    'property_kind': 'section',
+                    'property_name': member['section'],
                     'start': member['start'],
                     'end': member['end'],
                     'points': [
@@ -248,6 +338,13 @@ def _geometry(
                     'model_coordinates': node['coordinates'],
                 }
             )
+    native_affected = []
+    for collection in ('shells', 'bricks'):
+        native_segments, extra_affected = _native_segments(
+            collection, before, after, collections, moved, old_nodes, new_nodes
+        )
+        segments.extend(native_segments)
+        native_affected.extend(extra_affected)
     return {
         'segments': segments,
         'nodes': nodes,
@@ -262,7 +359,11 @@ def _geometry(
             for name in sorted(moved)
         ],
         'affected_members': [
-            {'name': name, 'reasons': affected[name]} for name in sorted(affected)
+            *(
+                {'name': name, 'reasons': affected[name]}
+                for name in sorted(affected)
+            ),
+            *native_affected,
         ],
     }
 

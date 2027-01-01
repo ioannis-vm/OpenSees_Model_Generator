@@ -185,6 +185,10 @@ def test_empty_and_partial_draft_definition() -> None:
         'response_spectrum_cases': [],
         'sequence_cases': [],
         'reference_grids': [],
+        'shell_sections': [],
+        'shells': [],
+        'solid_materials': [],
+        'bricks': [],
     }
     with pytest.raises(ValidationError):
         AnalyzeRequest.model_validate({**model.model_dump(), 'case_name': 'D'})

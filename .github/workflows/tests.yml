@@ -61,6 +61,10 @@ jobs:
           npm --prefix app run test:catalog
           npm --prefix app run test:bulk
           npm --prefix app run test:named-grid
+          npm --prefix app run test:native-elements
+          npm --prefix app run test:native-mesh
+          npm --prefix app run test:native-bulk
+          npm --prefix app run test:native-diff
       - name: Verify immutable model revision workflow
         run: |
           # A new server must not accidentally detect the preceding server's health

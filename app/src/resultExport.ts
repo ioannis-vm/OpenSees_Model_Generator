@@ -8,7 +8,7 @@ import {
 } from "./model";
 import { type ProjectDocument } from "./projectDocument";
 
-export type ResultKind = "displacements" | "reactions" | "member_forces";
+export type ResultKind = "displacements" | "reactions" | "member_forces" | "element_nodal_actions";
 export const forceComponents = (dimension: Dimension): EndActionComponent[] =>
   dimension === "2D Frame"
     ? ["Fx", "Fy", "Mz"]
@@ -16,6 +16,7 @@ export const forceComponents = (dimension: Dimension): EndActionComponent[] =>
 export const resultConvention = {
   displacements: "Global nodal translations and rotations; unscaled",
   reactions: "Global nodal reactions; native resisting sign",
+  element_nodal_actions: "Native global element nodal resisting forces and moments; NOT stress, section forces, or nodal reactions",
   member_forces:
     "Native local nodal-end resisting actions (i/j); NOT section-force sign convention",
 } as const;
@@ -41,6 +42,11 @@ export function validateAnalysisResponse(
   const expectedBeams = new Map(
     project.beams.map((b) => [b.name, [b.start, b.end]]),
   );
+  const expectedNative = new Map<string, {type: string; nodes: string[]}>([
+    ...(project.shells ?? []).map((e) => [e.name, {type: "ShellMITC4", nodes: e.nodes}] as const),
+    ...(project.bricks ?? []).map((e) => [e.name, {type: "stdBrick", nodes: e.nodes}] as const),
+  ]);
+  const expectedCount = expectedBeams.size + expectedNative.size;
   const vectorsMatch = (a: unknown, b: number[]) =>
     Array.isArray(a) &&
     a.length === b.length &&
@@ -61,14 +67,18 @@ export function validateAnalysisResponse(
       "Analysis response node geometry does not match the input model.",
     );
   if (
-    result.model.elements.length !== expectedBeams.size ||
+    result.model.elements.length !== expectedCount ||
     new Set(result.model.elements.map((e) => e.name)).size !==
-      expectedBeams.size ||
+      expectedCount ||
     result.model.elements.some((e) => {
-      const expected = expectedBeams.get(e.name);
+      const native = expectedNative.get(e.name);
+      const expected = native?.nodes ?? expectedBeams.get(e.name);
       return (
         !expected ||
-        e.nodes.length !== 2 ||
+        !Array.isArray(e.nodes) ||
+        e.nodes.length !== expected.length ||
+        (native !== undefined && e.type !== native.type) ||
+        (native === undefined && ["ShellMITC4", "stdBrick"].includes(e.type)) ||
         e.nodes.some((n, i) => n !== expected[i])
       );
     })
@@ -91,10 +101,27 @@ export function validateAnalysisResponse(
       )
         throw Error("Analysis response has incomplete or invalid nodal data.");
     }
-    if (step.member_forces && Object.keys(step.member_forces).length) {
+    const nativeActions = step.element_nodal_actions;
+    const validMap = (v: unknown): v is Record<string, unknown> =>
+      typeof v === "object" && v !== null && !Array.isArray(v);
+    const exactKeys = (v: Record<string, unknown>, names: string[]) =>
+      Object.keys(v).length === names.length &&
+      names.every((name) => Object.hasOwn(v, name));
+    if (nativeActions !== undefined || expectedNative.size) {
+      if (!validMap(nativeActions) ||
+          !exactKeys(nativeActions, [...expectedNative.keys()]) ||
+          [...expectedNative].some(([name, element]) => {
+            const data = nativeActions[name];
+            return !validMap(data) || !exactKeys(data, element.nodes) ||
+              element.nodes.some((node) => !validVector(data[node]));
+          })) {
+        throw Error("Analysis response has missing, unexpected or invalid native element nodal actions.");
+      }
+    }
+    if ((step.member_forces && Object.keys(step.member_forces).length) || (expectedNative.size && expectedBeams.size)) {
       const keys = forceComponents(project.dimensionality);
       if (
-        Object.keys(step.member_forces).length !== expectedBeams.size ||
+        Object.keys(step.member_forces ?? {}).length !== expectedBeams.size ||
         [...expectedBeams.keys()].some((name) => {
           const actions = step.member_forces?.[name];
           return (
@@ -188,7 +215,7 @@ export function resultCsv(
     "unit_system",
     "result_type",
     "object_name",
-    "end",
+    kind === "element_nodal_actions" ? "node_name" : "end",
     "convention",
     ...components,
   ];
@@ -216,6 +243,14 @@ export function resultCsv(
         ),
       ]),
     );
+  } else if (kind === "element_nodal_actions") {
+    if (!step.element_nodal_actions || !Object.keys(step.element_nodal_actions).length)
+      throw Error("No native element nodal actions were recorded at this step.");
+    rows = result.model.elements.filter(e => Object.hasOwn(step.element_nodal_actions!, e.name))
+      .flatMap(e => e.nodes.map(node => [
+        ...prefix, e.name, node, resultConvention[kind],
+        ...step.element_nodal_actions![e.name][node],
+      ]));
   } else {
     rows = Object.entries(step[kind]).map(([name, values]) => [
       ...prefix,

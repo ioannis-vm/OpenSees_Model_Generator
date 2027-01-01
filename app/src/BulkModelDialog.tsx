@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { DesktopDialog } from "./StudioDialogs";
-import { axes, dofLabels, loadLabels, validateProject, type Project, type Selection } from "./model";
+import { axes, dofLabels, loadLabels, hasNativeElements, validateProject, type Project, type Selection } from "./model";
 import "./bulk-model.css";
 
 type Props = {
@@ -22,8 +22,9 @@ function selectedNames(names: string[], name: string) {
 const union = (old: string[], added: string[]) => [...new Set([...old, ...added])];
 
 export default function BulkModelDialog({ project, selected, onApply, onCancel }: Props) {
-  const [nodes, setNodes] = useState<string[]>(selected?.kind === "node" ? [selected.name] : []);
-  const [members, setMembers] = useState<string[]>(selected?.kind === "element" ? [selected.name] : []);
+  const replicationSupported = project.dimensionality !== "3D Solid" && !hasNativeElements(project);
+  const [nodes, setNodes] = useState<string[]>(selected?.kind === "node" && project.nodes.some(n => n.name === selected.name) ? [selected.name] : []);
+  const [members, setMembers] = useState<string[]>(selected?.kind === "element" && project.beams.some(b => b.name === selected.name) ? [selected.name] : []);
   const [sectionFilter, setSectionFilter] = useState(project.sections[0]?.name ?? "");
   const [elevation, setElevation] = useState("");
   const [kind, setKind] = useState<"assign" | "replicate">("assign");
@@ -63,6 +64,7 @@ export default function BulkModelDialog({ project, selected, onApply, onCancel }
       if (!nodes.length && !members.length) throw Error("Select at least one node or member.");
       if (kind === "assign" && !assignSection && !assignSupports && !loadPattern) throw Error("Specify a section, restraint or nodal load assignment.");
       if (kind === "assign" && loadPattern && loadVector.some(v => !v.trim() || !Number.isFinite(Number(v)))) throw Error("Enter a finite signed nodal load component for every DOF.");
+      if (kind === "replicate" && !replicationSupported) throw Error("Replication is only supported for frame-only models.");
       if (kind === "replicate" && (offset.some((v) => !v.trim() || !Number.isFinite(Number(v))) || !count.trim() || !Number.isInteger(Number(count)) || Number(count) < 1 || Number(count) > 50)) throw Error("Enter finite translation components and an integer copy count from 1 to 50.");
       const operation = kind === "assign"
         ? { kind, section: assignSection || null, support_dofs: assignSupports ? dofs : null, nodal_load: loadPattern ? {pattern: loadPattern, mode: loadMode, values: loadVector.map(Number)} : null }
@@ -87,7 +89,7 @@ export default function BulkModelDialog({ project, selected, onApply, onCancel }
         <label>Section filter<select aria-label="Section filter" value={sectionFilter} onChange={e => invalidate(() => setSectionFilter(e.target.value))}>
           {project.sections.map(s => <option key={s.name}>{s.name}</option>)}
         </select></label>
-        <button type="button" onClick={() => invalidate(() => setMembers(union(members, project.beams.filter(b => b.section === sectionFilter).map(b => b.name))))}>Add members by section</button>
+        <button type="button" disabled={!project.beams.length || !sectionFilter} onClick={() => invalidate(() => setMembers(union(members, project.beams.filter(b => b.section === sectionFilter).map(b => b.name))))}>Add members by section</button>
         <label>Elevation filter<select aria-label="Elevation filter" value={elevation} onChange={e => invalidate(() => setElevation(e.target.value))}>
           <option value="">Choose elevation</option>{elevations.map(z => <option key={z} value={z}>{z}</option>)}
         </select></label>
@@ -107,10 +109,11 @@ export default function BulkModelDialog({ project, selected, onApply, onCancel }
         </fieldset>
       </div>
       <label>Operation<select aria-label="Operation" value={kind} onChange={e => invalidate(() => setKind(e.target.value as "assign" | "replicate"))}>
-        <option value="assign">Batch assign</option><option value="replicate">Linear replicate</option>
+        <option value="assign">Batch assign</option><option value="replicate" disabled={!replicationSupported}>Linear replicate</option>
       </select></label>
+      {!replicationSupported && <p>Native shell or solid connectivity is not copied by this dialog. Batch restraint and nodal pattern assignments are supported; member section assignments apply only to frame beams.</p>}
       {kind === "assign" ? <>
-        <label>Replace section on selected members<select aria-label="Replace section on selected members" value={assignSection} onChange={e => invalidate(() => setAssignSection(e.target.value))}><option value="">Leave unchanged</option>{project.sections.map(s => <option key={s.name}>{s.name}</option>)}</select></label>
+        <label>Replace section on selected members<select aria-label="Replace section on selected members" disabled={!project.beams.length} value={assignSection} onChange={e => invalidate(() => setAssignSection(e.target.value))}><option value="">Leave unchanged</option>{project.sections.map(s => <option key={s.name}>{s.name}</option>)}</select></label>
         <label><input type="checkbox" checked={assignSupports} onChange={e => invalidate(() => setAssignSupports(e.target.checked))}/>Replace restraint flags on selected nodes</label>
         {assignSupports && <><div className="bulk-dofs">{dofLabels(project.dimensionality).map((d, i) => <label key={d}><input type="checkbox" checked={dofs[i]} onChange={e => invalidate(() => setDofs(dofs.map((v,j) => i===j ? e.target.checked : v)))}/>{d}</label>)}</div><p>Unchecked means free. All unchecked removes the previous restraint entry.</p></>}
         <label>Nodal load pattern<select aria-label="Nodal load pattern" value={loadPattern} onChange={e => invalidate(() => setLoadPattern(e.target.value))}>
@@ -132,7 +135,7 @@ export default function BulkModelDialog({ project, selected, onApply, onCancel }
         <label><input type="checkbox" checked={copyMasses} onChange={e => invalidate(() => setCopyMasses(e.target.checked))}/>Copy explicit nodal masses</label>
         <p>Sections, transformations and member orientation are retained. No implicit loads or self-weight. Copies are independent of the original structure unless you explicitly connect them later.</p>
       </>}
-      {preview && <div role="status" className="bulk-preview">Validated candidate: {preview.model.nodes.length} nodes, {preview.model.beams.length} members. {preview.selected_nodes.length} nodes and {preview.selected_members.length} members selected/created. Apply to make one undoable model edit. No analysis or revision is stored.</div>}
+      {preview && <div role="status" className="bulk-preview">Validated candidate: {preview.model.nodes.length} nodes, {preview.model.beams.length} members{hasNativeElements(preview.model) ? `, ${preview.model.shells?.length ?? 0} shells, ${preview.model.bricks?.length ?? 0} bricks` : ""}. {preview.selected_nodes.length} nodes and {preview.selected_members.length} members selected/created. Apply to make one undoable model edit. No analysis or revision is stored.</div>}
     </div>
   </DesktopDialog>;
 }

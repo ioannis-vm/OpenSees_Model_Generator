@@ -70,6 +70,10 @@ GUI-openable file and an agent-editable JSON snapshot. The envelope is:
 }
 ```
 
+The canonical definition also accepts named shell sections/shells in a 3D frame
+domain and solid materials/bricks in a separate 3D Solid domain. See
+[native element schema and execution](native-element-model-schema.md).
+
 This abbreviated illustration shows field names only; see the complete example
 for a valid solvable model. Unknown versions, unknown fields, duplicate JSON
 keys, nonfinite values and blank required fields are rejected.

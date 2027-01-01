@@ -16,7 +16,11 @@
     "test:building-template": "node tests/building-template.cjs",
     "test:catalog": "node tests/catalog.cjs",
     "test:bulk": "node tests/bulk.cjs",
-    "test:named-grid": "node tests/named-grid.cjs"
+    "test:named-grid": "node tests/named-grid.cjs",
+    "test:native-elements": "node tests/native-elements.cjs",
+    "test:native-mesh": "node tests/native-mesh.cjs",
+    "test:native-bulk": "node tests/native-bulk.cjs",
+    "test:native-diff": "node tests/native-diff.cjs"
   },
   "dependencies": {
     "react": "^19.0.0",

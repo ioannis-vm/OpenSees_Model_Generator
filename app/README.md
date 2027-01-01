@@ -44,11 +44,16 @@ For development, launch the local Python backend in one terminal and use
    native local member-end resisting actions in Results; these are not
    section-force sign conventions.
 
-This first release solves independent linear elastic static 2D and 3D
-frame models through the local OSMG/OpenSeesPy API. It is not a full 3D CAD
-editor, nonlinear/dynamic analysis application, design-check tool, or
-replacement for verified engineering software. Model topology, case setups,
-and section properties remain the engineer's responsibility.
+This development preview executes independent named static frame cases
+with explicit member transformations, retained-state frame loading sequences,
+linear frame modal/SRSS response spectrum cases, and independent static
+ShellMITC4/stdBrick cases through the local OSMG/OpenSeesPy API. The
+native continuum domains and supported response conventions are deliberately
+bounded; see [native element models](../docs/native-element-model-schema.md).
+It is not a full 3D CAD application, general nonlinear/dynamic solver
+front end, design-check tool or replacement for engineer-reviewed
+verification. Project modeling assumptions, units, boundary conditions
+and engineering interpretation remain the engineer's responsibility.
 
 ### Browser smoke test
 
@@ -233,10 +238,14 @@ on rename and dependent deletion is blocked. Dimension conversion is
 blocked while dynamic definitions exist to avoid an implicit reinterpretation
 of masses, inertias or excitation axes.
 
-These definitions are saved and versioned as part of the model. Native
-modal and response-spectrum execution is through the headless workflow;
-the browser Run button still solves named static cases only. Mode shapes,
-periods and response spectrum outputs are not fabricated by this editor.
+These definitions are saved and versioned as part of the model. Run a
+named modal or response spectrum case in the definition panel to execute
+the same native worker used by the [direct workflow](../docs/modal-response-spectrum.md).
+Browse true modal periods, participating mass, projected eigenvectors,
+and unsigned SRSS nodal/relative displacement peaks. SRSS peaks are not
+a simultaneous signed deformed shape. The main Run analysis button
+remains the independent static case command. No modal or sequence
+execution is silently substituted for a static case.
 
 ### Independent static case batches
 
@@ -260,3 +269,28 @@ With the local native application serving the built UI, run
 `npm run test:batch` for the Playwright test of both successful cases,
 real native solver failure in an independent case, cached selection,
 invalidated results and the model-only save state.
+
+
+### Building, native elements and structured meshes
+
+Select **File → New building template…** to preview a connected frame from
+explicit named grids, user sections, base restraints and optional floor
+forces, and download a reusable model-only recipe. **Define → Reference
+grids and levels…** edits model datums without moving the structural
+geometry. **Import W-shape from catalog…** previews explicit converted
+elastic section properties. **Edit → Batch assign / replicate…** exposes
+selection by name, section or elevation and one undoable assignment/edit;
+linear replication is frame-only. See [modeling productivity](../docs/modeling-productivity.md).
+
+Use **File → Load shell example** or **Load solid example** to inspect the
+actual elastic native patch tests. In a compatible model, **Define →
+Native elements…** edits ordered connectivity, shell sections or solid
+materials. **Native structured mesh…** previews a rectangular mesh with
+shared nodes; exact unambiguous existing-node reuse is opt-in. The
+inspector and Results **Native element nodal actions** display real
+unscaled global element resisting actions, not extrapolated stresses.
+Independent static cases can be executed directly or in a batch from the
+same model-only JSON. See [native element models](../docs/native-element-model-schema.md)
+for mixed wall-frame and multi-brick examples, supported bounds and
+limitations. The portable visual revision comparison draws exact native
+element edges as well as frame connectivity.

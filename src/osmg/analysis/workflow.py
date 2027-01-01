@@ -23,6 +23,7 @@ from osmg.analysis.recorders import ElementRecorder, NodeRecorder
 from osmg.analysis.solver import Analysis, AnalysisSettings
 from osmg.core.common import NDF, NDM
 from osmg.core.osmg_collections import BeamColumnAssembly
+from osmg.model_objects.element import GenericElement
 
 if TYPE_CHECKING:
     from osmg.analysis.load_case import LoadCaseRegistry, StaticLoadCase
@@ -38,6 +39,7 @@ class StaticCaseOptions:
     settings: AnalysisSettings = field(default_factory=AnalysisSettings)
     # Optional native localForce recording for active supported frame elements.
     record_frame_end_actions: bool = False
+    record_element_nodal_actions: bool = False
 
 
 @dataclass(frozen=True)
@@ -191,7 +193,9 @@ def _model_identity(model: Model) -> dict[str, object]:
     elements = [
         (
             element.uid,
-            type(element).__name__,
+            element.native_name
+            if isinstance(element, GenericElement)
+            else type(element).__name__,
             tuple(node.uid for node in element.nodes),
         )
         for component in model.components.values()
@@ -270,22 +274,9 @@ def _validate_node_inputs(
             raise ValueError(msg)
 
 
-def _validate_case(
-    load_case: StaticLoadCase,
-    options: StaticCaseOptions,
-    model: Model,
-    requests: tuple[NodeResultRequest, ...],
+def _validate_recorder_names(
+    options: StaticCaseOptions, requests: tuple[NodeResultRequest, ...]
 ) -> None:
-    if load_case.model is not model:
-        msg = 'The selected load case belongs to a different model.'
-        raise ValueError(msg)
-    if (
-        isinstance(options.num_steps, bool)
-        or not isinstance(options.num_steps, int)
-        or options.num_steps < 1
-    ):
-        msg = 'The number of static steps must be a positive integer.'
-        raise ValueError(msg)
     _safe_name(options.settings.log_file_name)
     reserved_files = {'manifest.json', 'manifest.tmp'}
     reserved_files.update(
@@ -302,13 +293,41 @@ def _validate_case(
         ):
             msg = 'The recorder name frame_end_actions is reserved for native frame end actions.'
             raise ValueError(msg)
+    if options.record_element_nodal_actions:
+        reserved_files.add('element_nodal_actions')
+        if any(
+            request.name.casefold() == 'element_nodal_actions'
+            for request in requests
+        ):
+            msg = 'The recorder name element_nodal_actions is reserved.'
+            raise ValueError(msg)
     if options.settings.log_file_name.casefold() in reserved_files:
         msg = 'The log file name conflicts with a manifest or recorder.'
         raise ValueError(msg)
+
+
+def _validate_case(
+    load_case: StaticLoadCase,
+    options: StaticCaseOptions,
+    model: Model,
+    requests: tuple[NodeResultRequest, ...],
+) -> None:
+    if load_case.model is not model:
+        msg = 'The selected load case belongs to a different model.'
+        raise ValueError(msg)
+    if (
+        isinstance(options.num_steps, bool)
+        or not isinstance(options.num_steps, int)
+        or options.num_steps < 1
+    ):
+        msg = 'The number of static steps must be a positive integer.'
+        raise ValueError(msg)
+    _validate_recorder_names(options, requests)
     if (
         not requests
         and options.settings.disable_default_recorders
         and not options.record_frame_end_actions
+        and not options.record_element_nodal_actions
     ):
         msg = 'Request at least one recorder when default recorders are disabled.'
         raise ValueError(msg)
@@ -382,6 +401,78 @@ def _validate_frame_data(recorder: Recorder, num_steps: int) -> None:
         raise RuntimeError(msg)
 
 
+def _native_nodal_recorder(
+    model: Model, settings: AnalysisSettings
+) -> ElementRecorder:
+    """Record global resisting actions for supported, active continuum elements.
+
+    Raises:
+        ValueError: No supported continuum elements are present.
+    """
+    labels = {}
+    for component in model.components.values():
+        if component.tags & settings.ignore_by_tag:
+            continue
+        for element in component.elements.values():
+            if (
+                not isinstance(element, GenericElement)
+                or element.visibility.skip_opensees_definition
+            ):
+                continue
+            if element.native_name == 'ShellMITC4':
+                components = ('Fx', 'Fy', 'Fz', 'Mx', 'My', 'Mz')
+            elif element.native_name == 'stdBrick':
+                components = ('Fx', 'Fy', 'Fz')
+            else:
+                continue
+            labels[element.uid] = tuple(
+                f'node{i}_{dof}'
+                for i in range(1, len(element.nodes) + 1)
+                for dof in components
+            )
+    if not labels:
+        msg = 'No supported continuum elements for native nodal actions.'
+        raise ValueError(msg)
+    return ElementRecorder(
+        uid_generator=model.uid_generator,
+        file_name='element_nodal_actions',
+        recorder_type='Element',
+        elements=tuple(labels),
+        element_arguments=('forces',),
+        number_of_significant_digits=12,
+        output_time=True,
+        response_components=labels,
+    )
+
+
+def _validate_native_data(recorder: Recorder, num_steps: int) -> None:
+    if (
+        not isinstance(recorder, ElementRecorder)
+        or recorder.response_components is None
+    ):
+        msg = 'Expected labeled native element recorder.'
+        raise TypeError(msg)
+    data = recorder.get_data()
+    expected = [
+        (uid, label)
+        for uid in recorder.elements
+        for label in recorder.response_components[uid]
+    ]
+    if (
+        list(data.columns) != expected
+        or len(data) != num_steps
+        or not np.isfinite(data.to_numpy(dtype=float)).all()
+        or not np.allclose(
+            data.index.to_numpy(dtype=float),
+            np.arange(1, num_steps + 1) / num_steps,
+            atol=1e-8,
+            rtol=0.0,
+        )
+    ):
+        msg = 'Native element nodal actions lack one or more valid converged steps.'
+        raise RuntimeError(msg)
+
+
 def _recorder_info(recorder: Recorder, directory: Path) -> dict[str, object]:
     file_path = directory / recorder.file_name
     info: dict[str, object] = {
@@ -438,6 +529,10 @@ def _run_case(
         analysis.recorders['frame_end_actions'] = frame_local_force_recorder(
             model, ignore_by_tag=settings.ignore_by_tag
         )
+    if options.record_element_nodal_actions:
+        analysis.recorders['element_nodal_actions'] = _native_nodal_recorder(
+            model, settings
+        )
     manifest: dict[str, object] = {
         'schema_version': 1,
         'case_name': case.name,
@@ -456,6 +551,7 @@ def _run_case(
             'restrict_dof': settings.restrict_dof,
             'disable_default_recorders': settings.disable_default_recorders,
             'record_frame_end_actions': options.record_frame_end_actions,
+            'record_element_nodal_actions': options.record_element_nodal_actions,
             'test': ['EnergyIncr', 1e-8, 20, 3],
             'algorithm': 'KrylovNewton',
             'integrator': ['LoadControl', 1 / options.num_steps],
@@ -472,6 +568,10 @@ def _run_case(
         if options.record_frame_end_actions:
             _validate_frame_data(
                 analysis.recorders['frame_end_actions'], options.num_steps
+            )
+        if options.record_element_nodal_actions:
+            _validate_native_data(
+                analysis.recorders['element_nodal_actions'], options.num_steps
             )
     except Exception as exc:  # noqa: BLE001
         # Failures belong to this case, not to the next independent domain.

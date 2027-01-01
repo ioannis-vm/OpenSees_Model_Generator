@@ -39,14 +39,14 @@ td:nth-child(1),td:nth-child(3){white-space:nowrap}td:nth-child(2){min-width:125
 <main>
 <p class="sub">Named entities and load definitions are compared semantically. No run settings, computed results, or design checks.</p>
 <div class="snapshots"><div class="snapshot"><small>BEFORE</small><strong id="beforeName"></strong><div id="beforeMeta"></div><div class="hash" id="beforeHash"></div></div><div class="arrow">→</div><div class="snapshot"><small>AFTER</small><strong id="afterName"></strong><div id="afterMeta"></div><div class="hash" id="afterHash"></div></div></div>
-<div class="metrics"><div class="metric"><b class="added" id="adds"></b><small>Named entities added</small></div><div class="metric"><b class="removed" id="removes"></b><small>Named entities removed</small></div><div class="metric"><b class="changed" id="changes"></b><small>Named entities edited</small></div><div class="metric"><b id="derived"></b><small>Unedited member records affected</small></div></div>
+<div class="metrics"><div class="metric"><b class="added" id="adds"></b><small>Named entities added</small></div><div class="metric"><b class="removed" id="removes"></b><small>Named entities removed</small></div><div class="metric"><b class="changed" id="changes"></b><small>Named entities edited</small></div><div class="metric"><b id="derived"></b><small>Unedited element records affected</small></div></div>
 <div class="warning" id="warning" hidden></div>
 <section class="card" id="graphCard" aria-label="Visual model comparison">
 <div class="bar"><h2>Geometry overlay</h2><button id="iso" data-view="ISO">ISO</button><button data-view="XY">XY</button><button data-view="XZ">XZ</button><button data-view="YZ">YZ</button><button id="fit">Fit</button><button id="zoomIn" aria-label="Zoom in">+</button><button id="zoomOut" aria-label="Zoom out">-</button><span class="spacer"></span><label><input type="checkbox" id="labels" checked> Changed IDs</label></div>
 <div class="legend"><label><input type="checkbox" checked data-layer="unchanged"><i class="swatch" style="border-color:var(--same)"></i> Unchanged</label><label><input type="checkbox" checked data-layer="added"><i class="swatch" style="border-color:var(--add)"></i> Added</label><label><input type="checkbox" checked data-layer="removed"><i class="swatch dashed" style="border-color:var(--remove)"></i> Removed</label><label><input type="checkbox" checked data-layer="before"><i class="swatch dashed" style="border-color:var(--old)"></i> Prior edited / affected</label><label><input type="checkbox" checked data-layer="after"><i class="swatch" style="border-color:var(--new)"></i> Current edited / affected</label></div>
 <svg id="geometry" class="canvas" role="img" aria-label="Overlaid before and after model geometry"></svg>
-<div class="figureNote"><span id="inspector">Click a node or member for identity and section. Drag to pan; scroll to zoom.</span><span>Common orthographic scale · guides are screen-space</span></div>
-<details id="affected" hidden><summary>Why other member records are highlighted</summary><ul id="affectedNames"></ul><span>These member records were not edited directly; their referenced geometry or section definition changed.</span></details>
+<div class="figureNote"><span id="inspector">Click a node or element for identity and property. Drag to pan; scroll to zoom.</span><span>Common orthographic scale · guides are screen-space</span></div>
+<details id="affected" hidden><summary>Why other element records are highlighted</summary><ul id="affectedNames"></ul><span>These element records were not edited directly; their referenced geometry or property definition changed.</span></details>
 </section>
 <section class="card"><div class="bar"><h2>Engineering change table</h2><span id="rowCount" style="color:var(--muted)"></span><span class="spacer"></span><input class="search" id="search" placeholder="Search names, sections, loads…" aria-label="Filter engineering changes"></div>
 <div class="tablewrap"><table><thead><tr><th>Collection</th><th>Identity / field</th><th>Change</th><th>Before</th><th>After</th></tr></thead><tbody id="tableBody"></tbody></table><div id="empty" class="empty" hidden></div></div>
@@ -82,7 +82,7 @@ el('search').addEventListener('input',filterRows);filterRows();
 
 if(report.geometry){
  const g=report.geometry, svg=el('geometry'), NS='http://www.w3.org/2000/svg';
- for(const member of g.affected_members){const li=document.createElement('li');li.textContent=member.name+': '+member.reasons.join(', ');el('affectedNames').append(li)}
+ for(const member of g.affected_members){const li=document.createElement('li');li.textContent=(member.element_type?member.element_type+' · ':'')+member.name+': '+member.reasons.join(', ');el('affectedNames').append(li)}
  el('affected').hidden=!g.affected_members.length;
  const styles={
   unchanged:{color:'#8298ad',width:1.4,opacity:.38,dash:''},
@@ -123,7 +123,7 @@ if(report.geometry){
    for(const line of g.segments.filter(item=>item.status===status)){
     const [a,b]=line.points.map(screen);
     const node=element('line',{x1:a[0],y1:a[1],x2:b[0],y2:b[1],stroke:s.color,'stroke-width':s.width,opacity:s.opacity,'stroke-dasharray':s.dash,'stroke-linecap':'round'});
-    activate(node,line.name+' · '+line.version+' · '+line.section+' · '+line.start+' → '+line.end+(line.reason?' · '+line.reason:''));
+    activate(node,line.name+' · '+line.element_type+' · '+line.version+' · '+line.property_kind+' '+line.property_name+' · '+line.start+' → '+line.end+(line.reason?' · '+line.reason:''));
    }
   }
   if(layerEnabled('before')&&layerEnabled('after')){
@@ -142,8 +142,10 @@ if(report.geometry){
    }
   }
   if(el('labels').checked){
+   const labeled=new Set();
    for(const line of g.segments){
     if(line.status==='unchanged'||!layerEnabled(line.status)||(line.status==='before'&&layerEnabled('after')))continue;
+    const key=JSON.stringify([line.name,line.element_type,line.version]);if(labeled.has(key))continue;labeled.add(key);
     const [a,b]=line.points.map(screen),x=(a[0]+b[0])/2,y=(a[1]+b[1])/2;
     label(line.name,x+6,y-8,styles[line.status].color);
    }

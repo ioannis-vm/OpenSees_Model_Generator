@@ -23,6 +23,7 @@ from osmg.app.schemas import (
     analyze_input_sha256,
 )
 from osmg.core.common import NDF
+from osmg.model_objects.element import GenericElement, NativeDependency
 from osmg.preprocessing.builder import ModelBuilder
 
 if TYPE_CHECKING:
@@ -34,7 +35,12 @@ class InvalidModelError(ValueError):
 
 
 def _build(request: ModelInput) -> ModelBuilder:
-    builder = ModelBuilder(request.name, request.dimensionality, units=request.units)
+    dimensionality = (
+        '3D Truss'
+        if request.dimensionality == '3D Solid'
+        else request.dimensionality
+    )
+    builder = ModelBuilder(request.name, dimensionality, units=request.units)
     for node in request.nodes:
         builder.node(node.name, *node.coordinates)
     for section in request.sections:
@@ -48,6 +54,57 @@ def _build(request: ModelInput) -> ModelBuilder:
             transf_type=beam.transf_type,
             angle=beam.angle,
         )
+    shell_sections = {
+        section.name: NativeDependency(
+            'section',
+            'ElasticMembranePlateSection',
+            index,
+            (section.e_mod, section.poisson, section.thickness, 0.0),
+        )
+        for index, section in enumerate(request.shell_sections, 1)
+    }
+    solid_materials = {
+        material.name: NativeDependency(
+            'nDMaterial',
+            'ElasticIsotropic',
+            index,
+            (material.e_mod, material.poisson),
+        )
+        for index, material in enumerate(request.solid_materials, 1)
+    }
+    for shell in request.shells:
+        dependency = shell_sections[shell.section]
+        element = GenericElement(
+            builder.model.uid_generator,
+            [builder.nodes[name] for name in shell.nodes],
+            'ShellMITC4',
+            (dependency.tag,),
+            dependencies=(dependency,),
+            required_ndm=3,
+            required_ndf=6,
+            render_faces=((0, 1, 2, 3),),
+        )
+        builder.add_element(shell.name, element)
+    for brick in request.bricks:
+        dependency = solid_materials[brick.material]
+        element = GenericElement(
+            builder.model.uid_generator,
+            [builder.nodes[name] for name in brick.nodes],
+            'stdBrick',
+            (dependency.tag,),
+            dependencies=(dependency,),
+            required_ndm=3,
+            required_ndf=3,
+            render_faces=(
+                (0, 3, 2, 1),
+                (4, 5, 6, 7),
+                (0, 1, 5, 4),
+                (1, 2, 6, 5),
+                (2, 3, 7, 6),
+                (3, 0, 4, 7),
+            ),
+        )
+        builder.add_element(brick.name, element)
     for support in request.supports:
         builder.fix(support.node, *support.dofs)
     for case in request.cases:
@@ -72,7 +129,7 @@ def _node_values(
 
 
 def _member_forces(
-    table: pd.DataFrame, row: int, builder: ModelBuilder
+    table: pd.DataFrame, row: int, builder: ModelBuilder, names: set[str]
 ) -> dict[str, MemberEndActions]:
     # The API creates exactly one native beam per named member.
     # Explicit labels are supplied by frame_end_actions, not inferred from
@@ -80,6 +137,8 @@ def _member_forces(
     values = table.iloc[row]
     result = {}
     for name, assembly in builder.members.items():
+        if name not in names:
+            continue
         if len(assembly.elements) != 1:
             msg = f'Expected a single native beam for member {name!r}.'
             raise RuntimeError(msg)
@@ -93,6 +152,31 @@ def _member_forces(
                 for end in ('i', 'j')
             }
         )
+    return result
+
+
+def _element_actions(
+    table: pd.DataFrame,
+    row: int,
+    builder: ModelBuilder,
+    names: set[str],
+    dofs: tuple[int, ...],
+) -> dict[str, dict[str, list[float]]]:
+    data = table.iloc[row]
+    node_names = {node.uid: name for name, node in builder.nodes.items()}
+    result = {}
+    for name in sorted(names):
+        element = next(iter(builder.members[name].elements.values()))
+        values = data.loc[element.uid].to_numpy(dtype=float)
+        if len(values) != len(element.nodes) * len(dofs):
+            msg = f'Invalid native nodal action count for {name!r}.'
+            raise RuntimeError(msg)
+        result[name] = {
+            node_names[node.uid]: values[
+                i * len(dofs) : (i + 1) * len(dofs)
+            ].tolist()
+            for i, node in enumerate(element.nodes)
+        }
     return result
 
 
@@ -131,7 +215,8 @@ def solve(request: AnalyzeRequest, directory: Path) -> AnalyzeResponse:
             request.case_name: StaticCaseOptions(
                 num_steps=request.steps,
                 settings=AnalysisSettings(disable_default_recorders=True),
-                record_frame_end_actions=True,
+                record_frame_end_actions=bool(request.beams),
+                record_element_nodal_actions=bool(request.shells or request.bricks),
             )
         },
         results_directory=directory,
@@ -148,14 +233,22 @@ def solve(request: AnalyzeRequest, directory: Path) -> AnalyzeResponse:
         raise RuntimeError(msg)
     displacement = analysis.recorders['ui_displacements'].get_data()
     reaction = analysis.recorders['ui_reactions'].get_data()
-    recorder = analysis.recorders['frame_end_actions']
-    if not isinstance(recorder, ElementRecorder):
-        msg = 'Native frame end-action recorder was not available.'
-        raise TypeError(msg)
-    member_forces = frame_end_actions(recorder)
-    if not member_forces.index.equals(displacement.index):
-        msg = 'Frame end-action load steps do not match nodal results.'
-        raise RuntimeError(msg)
+    member_forces = None
+    if request.beams:
+        recorder = analysis.recorders['frame_end_actions']
+        if not isinstance(recorder, ElementRecorder):
+            msg = 'Native frame end-action recorder was not available.'
+            raise TypeError(msg)
+        member_forces = frame_end_actions(recorder)
+        if not member_forces.index.equals(displacement.index):
+            msg = 'Frame end-action load steps do not match nodal results.'
+            raise RuntimeError(msg)
+    element_actions = None
+    if request.shells or request.bricks:
+        element_actions = analysis.recorders['element_nodal_actions'].get_data()
+        if not element_actions.index.equals(displacement.index):
+            msg = 'Native element action load steps do not match nodal results.'
+            raise RuntimeError(msg)
     expected_factors = np.arange(1, request.steps + 1) / request.steps
     if (
         len(displacement) != len(reaction)
@@ -183,7 +276,9 @@ def solve(request: AnalyzeRequest, directory: Path) -> AnalyzeResponse:
         elements=[
             RenderElement(
                 name=name,
-                type=type(element).__name__,
+                type=element.native_name
+                if isinstance(element, GenericElement)
+                else type(element).__name__,
                 nodes=[named_nodes[node.uid] for node in element.nodes],
             )
             for name, assembly in builder.members.items()
@@ -195,7 +290,20 @@ def solve(request: AnalyzeRequest, directory: Path) -> AnalyzeResponse:
             label=f'Step {row + 1} (load factor {factor:.6g})',
             displacements=_node_values(displacement, row, builder, dofs),
             reactions=_node_values(reaction, row, builder, dofs),
-            member_forces=_member_forces(member_forces, row, builder),
+            member_forces=_member_forces(
+                member_forces, row, builder, {beam.name for beam in request.beams}
+            )
+            if member_forces is not None
+            else {},
+            element_nodal_actions=_element_actions(
+                element_actions,
+                row,
+                builder,
+                {elem.name for elem in [*request.shells, *request.bricks]},
+                dofs,
+            )
+            if element_actions is not None
+            else {},
         )
         for row, factor in enumerate(expected_factors)
     ]

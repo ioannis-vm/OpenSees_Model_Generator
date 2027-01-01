@@ -1,0 +1,654 @@
+{
+  "name": "Solid axial patch - 8 bricks",
+  "dimensionality": "3D Solid",
+  "units": "consistent",
+  "reference_grids": [],
+  "nodes": [
+    {
+      "name": "Mesh.N.0.0.0",
+      "coordinates": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Mesh.N.0.0.1",
+      "coordinates": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "Mesh.N.0.0.2",
+      "coordinates": [
+        0.0,
+        0.0,
+        2.0
+      ]
+    },
+    {
+      "name": "Mesh.N.0.1.0",
+      "coordinates": [
+        0.0,
+        0.5,
+        0.0
+      ]
+    },
+    {
+      "name": "Mesh.N.0.1.1",
+      "coordinates": [
+        0.0,
+        0.5,
+        1.0
+      ]
+    },
+    {
+      "name": "Mesh.N.0.1.2",
+      "coordinates": [
+        0.0,
+        0.5,
+        2.0
+      ]
+    },
+    {
+      "name": "Mesh.N.0.2.0",
+      "coordinates": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Mesh.N.0.2.1",
+      "coordinates": [
+        0.0,
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "name": "Mesh.N.0.2.2",
+      "coordinates": [
+        0.0,
+        1.0,
+        2.0
+      ]
+    },
+    {
+      "name": "Mesh.N.1.0.0",
+      "coordinates": [
+        0.5,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Mesh.N.1.0.1",
+      "coordinates": [
+        0.5,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "Mesh.N.1.0.2",
+      "coordinates": [
+        0.5,
+        0.0,
+        2.0
+      ]
+    },
+    {
+      "name": "Mesh.N.1.1.0",
+      "coordinates": [
+        0.5,
+        0.5,
+        0.0
+      ]
+    },
+    {
+      "name": "Mesh.N.1.1.1",
+      "coordinates": [
+        0.5,
+        0.5,
+        1.0
+      ]
+    },
+    {
+      "name": "Mesh.N.1.1.2",
+      "coordinates": [
+        0.5,
+        0.5,
+        2.0
+      ]
+    },
+    {
+      "name": "Mesh.N.1.2.0",
+      "coordinates": [
+        0.5,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Mesh.N.1.2.1",
+      "coordinates": [
+        0.5,
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "name": "Mesh.N.1.2.2",
+      "coordinates": [
+        0.5,
+        1.0,
+        2.0
+      ]
+    },
+    {
+      "name": "Mesh.N.2.0.0",
+      "coordinates": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Mesh.N.2.0.1",
+      "coordinates": [
+        1.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "Mesh.N.2.0.2",
+      "coordinates": [
+        1.0,
+        0.0,
+        2.0
+      ]
+    },
+    {
+      "name": "Mesh.N.2.1.0",
+      "coordinates": [
+        1.0,
+        0.5,
+        0.0
+      ]
+    },
+    {
+      "name": "Mesh.N.2.1.1",
+      "coordinates": [
+        1.0,
+        0.5,
+        1.0
+      ]
+    },
+    {
+      "name": "Mesh.N.2.1.2",
+      "coordinates": [
+        1.0,
+        0.5,
+        2.0
+      ]
+    },
+    {
+      "name": "Mesh.N.2.2.0",
+      "coordinates": [
+        1.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "Mesh.N.2.2.1",
+      "coordinates": [
+        1.0,
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "name": "Mesh.N.2.2.2",
+      "coordinates": [
+        1.0,
+        1.0,
+        2.0
+      ]
+    }
+  ],
+  "sections": [],
+  "beams": [],
+  "shell_sections": [],
+  "shells": [],
+  "solid_materials": [
+    {
+      "name": "P",
+      "e_mod": 2000.0,
+      "poisson": 0.0
+    }
+  ],
+  "bricks": [
+    {
+      "name": "Mesh.E.0.0.0",
+      "nodes": [
+        "Mesh.N.0.0.0",
+        "Mesh.N.1.0.0",
+        "Mesh.N.1.1.0",
+        "Mesh.N.0.1.0",
+        "Mesh.N.0.0.1",
+        "Mesh.N.1.0.1",
+        "Mesh.N.1.1.1",
+        "Mesh.N.0.1.1"
+      ],
+      "material": "P"
+    },
+    {
+      "name": "Mesh.E.0.0.1",
+      "nodes": [
+        "Mesh.N.0.0.1",
+        "Mesh.N.1.0.1",
+        "Mesh.N.1.1.1",
+        "Mesh.N.0.1.1",
+        "Mesh.N.0.0.2",
+        "Mesh.N.1.0.2",
+        "Mesh.N.1.1.2",
+        "Mesh.N.0.1.2"
+      ],
+      "material": "P"
+    },
+    {
+      "name": "Mesh.E.0.1.0",
+      "nodes": [
+        "Mesh.N.0.1.0",
+        "Mesh.N.1.1.0",
+        "Mesh.N.1.2.0",
+        "Mesh.N.0.2.0",
+        "Mesh.N.0.1.1",
+        "Mesh.N.1.1.1",
+        "Mesh.N.1.2.1",
+        "Mesh.N.0.2.1"
+      ],
+      "material": "P"
+    },
+    {
+      "name": "Mesh.E.0.1.1",
+      "nodes": [
+        "Mesh.N.0.1.1",
+        "Mesh.N.1.1.1",
+        "Mesh.N.1.2.1",
+        "Mesh.N.0.2.1",
+        "Mesh.N.0.1.2",
+        "Mesh.N.1.1.2",
+        "Mesh.N.1.2.2",
+        "Mesh.N.0.2.2"
+      ],
+      "material": "P"
+    },
+    {
+      "name": "Mesh.E.1.0.0",
+      "nodes": [
+        "Mesh.N.1.0.0",
+        "Mesh.N.2.0.0",
+        "Mesh.N.2.1.0",
+        "Mesh.N.1.1.0",
+        "Mesh.N.1.0.1",
+        "Mesh.N.2.0.1",
+        "Mesh.N.2.1.1",
+        "Mesh.N.1.1.1"
+      ],
+      "material": "P"
+    },
+    {
+      "name": "Mesh.E.1.0.1",
+      "nodes": [
+        "Mesh.N.1.0.1",
+        "Mesh.N.2.0.1",
+        "Mesh.N.2.1.1",
+        "Mesh.N.1.1.1",
+        "Mesh.N.1.0.2",
+        "Mesh.N.2.0.2",
+        "Mesh.N.2.1.2",
+        "Mesh.N.1.1.2"
+      ],
+      "material": "P"
+    },
+    {
+      "name": "Mesh.E.1.1.0",
+      "nodes": [
+        "Mesh.N.1.1.0",
+        "Mesh.N.2.1.0",
+        "Mesh.N.2.2.0",
+        "Mesh.N.1.2.0",
+        "Mesh.N.1.1.1",
+        "Mesh.N.2.1.1",
+        "Mesh.N.2.2.1",
+        "Mesh.N.1.2.1"
+      ],
+      "material": "P"
+    },
+    {
+      "name": "Mesh.E.1.1.1",
+      "nodes": [
+        "Mesh.N.1.1.1",
+        "Mesh.N.2.1.1",
+        "Mesh.N.2.2.1",
+        "Mesh.N.1.2.1",
+        "Mesh.N.1.1.2",
+        "Mesh.N.2.1.2",
+        "Mesh.N.2.2.2",
+        "Mesh.N.1.2.2"
+      ],
+      "material": "P"
+    }
+  ],
+  "supports": [
+    {
+      "node": "Mesh.N.0.0.0",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "Mesh.N.0.0.1",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.0.0.2",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.0.1.0",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "Mesh.N.0.1.1",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.0.1.2",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.0.2.0",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "Mesh.N.0.2.1",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.0.2.2",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.1.0.0",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "Mesh.N.1.0.1",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.1.0.2",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.1.1.0",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "Mesh.N.1.1.1",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.1.1.2",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.1.2.0",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "Mesh.N.1.2.1",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.1.2.2",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.2.0.0",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "Mesh.N.2.0.1",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.2.0.2",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.2.1.0",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "Mesh.N.2.1.1",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.2.1.2",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.2.2.0",
+      "dofs": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "node": "Mesh.N.2.2.1",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "node": "Mesh.N.2.2.2",
+      "dofs": [
+        true,
+        true,
+        false
+      ]
+    }
+  ],
+  "load_patterns": [],
+  "cases": [
+    {
+      "name": "Axial",
+      "loads": [
+        {
+          "node": "Mesh.N.0.0.2",
+          "values": [
+            0.0,
+            0.0,
+            0.0625
+          ]
+        },
+        {
+          "node": "Mesh.N.0.1.2",
+          "values": [
+            0.0,
+            0.0,
+            0.125
+          ]
+        },
+        {
+          "node": "Mesh.N.0.2.2",
+          "values": [
+            0.0,
+            0.0,
+            0.0625
+          ]
+        },
+        {
+          "node": "Mesh.N.1.0.2",
+          "values": [
+            0.0,
+            0.0,
+            0.125
+          ]
+        },
+        {
+          "node": "Mesh.N.1.1.2",
+          "values": [
+            0.0,
+            0.0,
+            0.25
+          ]
+        },
+        {
+          "node": "Mesh.N.1.2.2",
+          "values": [
+            0.0,
+            0.0,
+            0.125
+          ]
+        },
+        {
+          "node": "Mesh.N.2.0.2",
+          "values": [
+            0.0,
+            0.0,
+            0.0625
+          ]
+        },
+        {
+          "node": "Mesh.N.2.1.2",
+          "values": [
+            0.0,
+            0.0,
+            0.125
+          ]
+        },
+        {
+          "node": "Mesh.N.2.2.2",
+          "values": [
+            0.0,
+            0.0,
+            0.0625
+          ]
+        }
+      ],
+      "member_loads": [],
+      "pattern_factors": {}
+    }
+  ],
+  "combinations": [],
+  "sequence_cases": [],
+  "mass_sources": [],
+  "modal_cases": [],
+  "response_spectrum_cases": []
+}

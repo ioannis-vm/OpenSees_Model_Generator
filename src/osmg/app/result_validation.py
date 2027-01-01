@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import math
 
-from osmg.app.schemas import AnalyzeRequest, AnalyzeResponse, analyze_input_sha256
+from osmg.app.schemas import (
+    AnalyzeRequest,
+    AnalyzeResponse,
+    analyze_input_sha256,
+    model_dimensions,
+)
 
 
 def verify_complete_result(request: AnalyzeRequest, result: AnalyzeResponse) -> None:
@@ -34,3 +39,68 @@ def verify_complete_result(request: AnalyzeRequest, result: AnalyzeResponse) -> 
     ):
         msg = 'Solver result does not match the requested completed analysis.'
         raise ValueError(msg)
+
+    _verify_named_vectors(request, result)
+
+
+def _verify_named_vectors(request: AnalyzeRequest, result: AnalyzeResponse) -> None:
+    """Reject missing/mislabeled topology or force vectors before publication.
+
+    Raises:
+        ValueError: The response topology or result labels do not match the model.
+    """
+    _, ndf = model_dimensions(request.dimensionality)
+    nodes = {node.name: node.coordinates for node in request.nodes}
+    actual_nodes = {node.name: node.coordinates for node in result.model.nodes}
+    beam_names = {beam.name for beam in request.beams}
+    continuum = {
+        item.name: item.nodes for item in [*request.shells, *request.bricks]
+    }
+    expected_elements = {
+        **{
+            beam.name: ('ElasticBeamColumn', [beam.start, beam.end])
+            for beam in request.beams
+        },
+        **{item.name: ('ShellMITC4', item.nodes) for item in request.shells},
+        **{item.name: ('stdBrick', item.nodes) for item in request.bricks},
+    }
+    actual_elements = {
+        item.name: (item.type, item.nodes) for item in result.model.elements
+    }
+    msg = (
+        'Solver result topology or named response vectors do not match the request.'
+    )
+    if (
+        actual_nodes != nodes
+        or len(result.model.nodes) != len(nodes)
+        or actual_elements != expected_elements
+        or len(result.model.elements) != len(expected_elements)
+    ):
+        raise ValueError(msg)
+    components = (
+        {'Fx', 'Fy', 'Mz'}
+        if request.dimensionality == '2D Frame'
+        else {'Fx', 'Fy', 'Fz', 'Mx', 'My', 'Mz'}
+    )
+    for step in result.steps:
+        if (
+            set(step.displacements) != set(nodes)
+            or set(step.reactions) != set(nodes)
+            or any(len(values) != ndf for values in step.displacements.values())
+            or any(len(values) != ndf for values in step.reactions.values())
+        ):
+            raise ValueError(msg)
+        if set(step.member_forces) != beam_names or set(
+            step.element_nodal_actions
+        ) != set(continuum):
+            raise ValueError(msg)
+        if any(
+            set(actions.i) != components or set(actions.j) != components
+            for actions in step.member_forces.values()
+        ):
+            raise ValueError(msg)
+        for name, actions in step.element_nodal_actions.items():
+            if set(actions) != set(continuum[name]) or any(
+                len(values) != ndf for values in actions.values()
+            ):
+                raise ValueError(msg)
