@@ -6,6 +6,7 @@ from collections import Counter
 from typing import Any
 
 _COLLECTION_KEYS = {
+    'reference_grids': 'axis',
     'nodes': 'name',
     'sections': 'name',
     'beams': 'name',

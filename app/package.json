@@ -12,7 +12,11 @@
     "test:versions": "node tests/versions.cjs",
     "test:batch": "node tests/batch.cjs",
     "test:sequence": "node tests/sequence.cjs",
-    "test:dynamics": "node tests/dynamics.cjs"
+    "test:dynamics": "node tests/dynamics.cjs",
+    "test:building-template": "node tests/building-template.cjs",
+    "test:catalog": "node tests/catalog.cjs",
+    "test:bulk": "node tests/bulk.cjs",
+    "test:named-grid": "node tests/named-grid.cjs"
   },
   "dependencies": {
     "react": "^19.0.0",

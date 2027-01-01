@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReferenceGrid } from "./model"
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react'
-import { drawCandidates, isOnWorkPlane, planarDistance, planeToScreen, planeToWorld, pointAtLength, resolveWorkPlane, screenToPlane, snapPlanePoint, worldToPlane } from './drawing'
+import { drawCandidates, planeGridLines, isOnWorkPlane, planarDistance, planeToScreen, planeToWorld, pointAtLength, resolveWorkPlane, screenToPlane, snapPlanePoint, worldToPlane } from './drawing'
 import type { DrawPoint, DrawSettings, PlaneTransform, SnapResult, WorkPlane } from './drawing'
 export type { DrawPoint, DrawSettings, WorkPlaneName } from './drawing'
 
@@ -17,6 +18,7 @@ export type ViewportModel = { nodes: ViewNode[]; elements: ViewElement[] }
 export type ViewportSelection = { kind: 'node' | 'element'; name: string }
 export type ViewportProps = {
   model: ViewportModel
+  referenceGrids?: ReferenceGrid[]
   displacements?: Record<string, number[]>
   scale?: number
   selected?: ViewportSelection | null
@@ -170,13 +172,18 @@ function modelBounds(positions: Map<string, Vec3>) {
   }
 }
 
-function workPlaneBounds(model: ViewportModel, plane: WorkPlane, spacing?: number) {
+function workPlaneBounds(model: ViewportModel, plane: WorkPlane, spacing?: number, grids?: ReferenceGrid[]) {
   let low = [Infinity, Infinity], high = [-Infinity, -Infinity]
   for (const node of model.nodes) {
     if (node.coordinates.length !== plane.dimension || !node.coordinates.every(Number.isFinite)) continue
     const p = worldToPlane(node.coordinates, plane)
     low = low.map((value, i) => Math.min(value, p[i]))
     high = high.map((value, i) => Math.max(value, p[i]))
+  }
+  planeGridLines(plane, grids).forEach((lines, i) => lines.forEach(line => { low[i]=Math.min(low[i],line.coordinate); high[i]=Math.max(high[i],line.coordinate) }))
+  if (low.some(Number.isFinite)) {
+    low = low.map(value => Number.isFinite(value) ? value : 0)
+    high = high.map(value => Number.isFinite(value) ? value : 0)
   }
   const hasNodes = low.every(Number.isFinite) && high.every(Number.isFinite)
   const localCenter = hasNodes ? low.map((value, i) => value / 2 + high[i] / 2) : [0, 0]
@@ -341,6 +348,7 @@ function drawBoundaryConditions(
 function drawModelGrid(
   ctx: CanvasRenderingContext2D, transform: PlaneTransform,
   size: { width: number; height: number }, spacing: number,
+  named: ReturnType<typeof planeGridLines>,
 ) {
   if (!(spacing > 0) || !Number.isFinite(spacing) || !(transform.pixelsPerUnit > 0)) return
   const a = screenToPlane(0, size.height, transform)
@@ -353,15 +361,27 @@ function drawModelGrid(
   ctx.lineWidth = 0.7
   ctx.strokeStyle = COLORS.grid
   ctx.beginPath()
-  for (let i = 0; i <= endX - startX && i < 1000; i++) {
+  for (let i = 0; !named[0].length && i <= endX - startX && i < 1000; i++) {
     const x = planeToScreen([(startX + i) * step, 0], transform).x
     ctx.moveTo(x, 0); ctx.lineTo(x, size.height)
   }
-  for (let i = 0; i <= endZ - startZ && i < 1000; i++) {
+  for (let i = 0; !named[1].length && i <= endZ - startZ && i < 1000; i++) {
     const y = planeToScreen([0, (startZ + i) * step], transform).y
     ctx.moveTo(0, y); ctx.lineTo(size.width, y)
   }
   ctx.stroke()
+  ctx.save()
+  ctx.strokeStyle = '#54738d'; ctx.lineWidth = 1
+  ctx.fillStyle = COLORS.text; ctx.font = '11px system-ui'
+  named.forEach((lines, axis) => lines.forEach(line => {
+    const point = planeToScreen(axis === 0 ? [line.coordinate, 0] : [0, line.coordinate], transform)
+    const pos = axis === 0 ? point.x : point.y
+    if (pos < 0 || pos > (axis === 0 ? size.width : size.height)) return
+    ctx.beginPath()
+    if (axis === 0) { ctx.moveTo(pos, 0); ctx.lineTo(pos, size.height); ctx.stroke(); ctx.fillText(line.name, pos + 3, 12) }
+    else { ctx.moveTo(0, pos); ctx.lineTo(size.width, pos); ctx.stroke(); ctx.fillText(line.name, 3, pos - 3) }
+  }))
+  ctx.restore()
   ctx.strokeStyle = '#54738d'; ctx.lineWidth = 1
   ctx.beginPath()
   ctx.moveTo(transform.originX, 0); ctx.lineTo(transform.originX, size.height)
@@ -445,14 +465,14 @@ function hitTest(geometry: HitGeometry[], x: number, y: number, includeNodes: bo
 }
 
 export default function Viewport({
-  model, displacements, scale = 1, selected = null, onSelect, onContextMenu,
+  model, referenceGrids, displacements, scale = 1, selected = null, onSelect, onContextMenu,
   showDeformed = true, showNodes = true, supports, loads, draw, onDrawNode, onDrawMember,
 }: ViewportProps) {
   const scene = useMemo(() => buildViewportScene(model, displacements, scale), [model, displacements, scale])
   const dimension = draw?.dimension ?? (model.nodes.some(node => node.coordinates.length === 3) ? 3 : 2)
   const is2D = dimension === 2
   const drawMode = draw?.mode ?? 'select'
-  const drawSettings = useMemo<DrawSettings | undefined>(() => draw ? { ...draw, dimension } : undefined, [draw, dimension])
+  const drawSettings = useMemo<DrawSettings | undefined>(() => draw ? { ...draw, dimension, referenceGrids } : undefined, [draw, dimension, referenceGrids])
   const workPlane = useMemo(() => resolveWorkPlane({ dimension, plane: draw?.plane, offset: draw?.offset }), [dimension, draw?.plane, draw?.offset])
   const planeKey = workPlane ? `${workPlane.dimension}:${workPlane.name}:${workPlane.offset}` : 'invalid'
   const drawing = drawMode !== 'select' && !!workPlane && !!drawSettings
@@ -468,7 +488,7 @@ export default function Viewport({
   const [drawMessage, setDrawMessage] = useState('')
   const [frozenBounds, setFrozenBounds] = useState<ReturnType<typeof modelBounds> | null>(null)
   const drawCandidatesList = useMemo(() => drawSettings ? drawCandidates(model, drawSettings) : [], [model, drawSettings])
-  const cadBounds = useMemo(() => workPlane ? workPlaneBounds(model, workPlane, draw?.gridSpacing) : bounds, [model, workPlane, draw?.gridSpacing, bounds])
+  const cadBounds = useMemo(() => workPlane ? workPlaneBounds(model, workPlane, draw?.gridSpacing, referenceGrids) : bounds, [model, workPlane, draw?.gridSpacing, bounds, referenceGrids])
   const viewBounds = drawing ? frozenBounds ?? cadBounds : bounds
   const renderCamera = useMemo(() => {
     if (!drawing || !workPlane) return camera
@@ -566,7 +586,7 @@ export default function Viewport({
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     ctx.fillStyle = COLORS.background
     ctx.fillRect(0, 0, size.width, size.height)
-    if (drawing && draw) drawModelGrid(ctx, planeTransform, size, draw.gridSpacing)
+    if (drawing && draw && workPlane) drawModelGrid(ctx, planeTransform, size, draw.gridSpacing, planeGridLines(workPlane, referenceGrids))
     else {
       // Screen-space guide outside CAD mode; the CAD grid is model-space.
       ctx.strokeStyle = COLORS.grid; ctx.lineWidth = 0.5; ctx.beginPath()
@@ -606,7 +626,7 @@ export default function Viewport({
       ctx.fillStyle = COLORS.text; ctx.font = '14px system-ui, sans-serif'; ctx.textAlign = 'center'
       ctx.fillText('Add nodes to begin modeling', size.width / 2, size.height / 2)
     }
-  }, [size, projected, projectedDisplaced, allProjected, inPlane, showNodes, selected, renderCamera, scene.positions, is2D, supports, loads, drawing, draw, planeTransform])
+  }, [size, projected, projectedDisplaced, allProjected, inPlane, showNodes, selected, renderCamera, scene.positions, is2D, supports, loads, drawing, draw, planeTransform, workPlane, referenceGrids])
 
   // Native listener keeps browser scrolling out of the viewport on wheel.
   useEffect(() => {

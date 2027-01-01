@@ -1,12 +1,17 @@
 # OSMG Studio development checkpoint (night of December 31)
 
-Latest local integration verification (January 1, 00:29 Pacific):
-**337 Python tests, 31 frontend model/drawing/result tests, five real Chromium
-native workflows** (static, independent batch, retained-state sequence
-including partial failure, modal/SRSS, immutable history), production build,
-Ruff check/format and spelling all passed. The completed preceding remote
-checkpoint passed all four GitHub Actions workflows; remote CI for this
-checkpoint is to be verified separately.
+Latest local integration verification (January 1, 02:29 Pacific):
+**352 Python tests, 32 frontend model/drawing/result tests, nine real Chromium
+workflows** (static, independent batch, retained-state sequence including
+partial failure, modal/SRSS, immutable history, named grid/drawing, building
+template, catalog, and bulk assignment/replication), production build,
+Ruff check/format and spelling passed. Previous checkpoint's remote Python,
+native browser solve/batch/sequence/dynamic, lint, formatting and spelling
+passed, but the version-store browser step accidentally reused the outgoing
+ordinary server's health response before shutdown. This checkpoint uses a
+dedicated port, checks the enabled store mode, waits for server shutdown,
+and the real version browser test passed locally. Remote CI for the current
+checkpoint is to be checked separately.
 
 The development target is a deadline-oriented structural analysis workbench
 with SAP2000-like modeling and demand-inspection behavior, using explicit
@@ -21,6 +26,9 @@ interfaces share the canonical validated model.
 - **Modeling:** orthogonal 2D/3D work planes, exact grid/end/midpoint snapping,
   ortho and typed lengths, transactional connected splits, explicit member
   `Linear`, `PDelta` and `Corotational` transformations and 3D local-axis angle.
+  Named nonuniform reference datums are now model data, with labels and
+  exact snap intersections during drawing; they do not constrain or move
+  geometry. In 3D choose a named normal datum to set the drawing work plane.
   The transient cursor preview does not redraw the underlying model canvas.
 - **Model-only history:** versioned JSON, consistent incomplete drafts,
   model-only undo/redo and dirty state, local SQLite revision history with
@@ -59,9 +67,18 @@ interfaces share the canonical validated model.
   uses named nonuniform grids, user sections, explicit base restraints and
   floor force distributions. It emits canonical model-only JSON with reusable
   patterns and cases. Native gravity and lateral cases satisfy global force
-  and moment equilibrium. The historical bundled W-shape catalog exposes
-  exact units and user-supplied E/G and principal-axis mapping; it is a source
-  of elastic properties, not design checks or a claim of current code edition.
+  and moment equilibrium. Studio now has the actual **New building template**
+  editor and preview with explicit sections, nonuniform grids/levels, base
+  restraints, optional signed floor forces and a portable model-only recipe.
+  The same native model generator and direct CLI generate the exact geometry;
+  its 18-node, 26-member browser test verified 18,000 N reaction equilibrium
+  and one undo. The historical bundled W-shape catalog has real Studio
+  preview/import with explicit E/G, units and principal-axis mapping. A new
+  selection-driven preview/commit dialog supports batch section, restraint
+  and signed pattern-load assignments and linear replication, with opt-in
+  copy of physical loads, supports and masses. Native copied-cantilever and
+  explicit Add/Replace pattern-load tests passed. These are model-only edits,
+  not design checks or automatic persistent commits.
 
 ## Start the direct interface
 
@@ -72,6 +89,8 @@ python -m osmg.app.cli validate-model examples/studio_cantilever.osmg.json
 python -m osmg.app.cli solve examples/studio_cantilever.osmg.json --case WIND
 python -m examples.building_frame --patterns --model building-model.json
 python -m osmg.app.cli run-cases building-model.json --all --jobs 2
+# For a model-only recipe downloaded from the Studio template:
+# python -m osmg.app.building_cli recipe.json > building-model.json
 python -m osmg.app.sequence_workflow examples/studio_analysis_cases.osmg.json --sequence "Gravity then reversed wind" --steps 3 4
 python -m osmg.app.modal_workflow examples/studio_analysis_cases.osmg.json --modal Modes
 python -m osmg.app.modal_workflow examples/studio_analysis_cases.osmg.json --spectrum RSX --relative N1 N2 1
@@ -81,7 +100,7 @@ See [headless Studio](headless-studio.md), [model revisions](project-revisions.m
 [batch analysis](batch-analysis-api.md), [native member transformations](member-transformations.md),
 [section-force demands](frame-demand-results.md), [modal and SRSS workflow](modal-response-spectrum.md),
 [retained-state static sequences](static-sequence.md), and the
-[section catalog](section-catalog.md). A versioned project can be solved
+[section catalog](section-catalog.md), and [modeling productivity](modeling-productivity.md). A versioned project can be solved
 with independent case/step selections without changing its model fingerprint.
 The optional local Studio `--project-store PATH` shares the same transactional
 store with headless agents. No browser is required to create, validate, commit,
@@ -89,18 +108,25 @@ diff, revert, solve, or inspect a model by the direct interfaces.
 
 ## Remaining workflow priorities
 
-1. Rich named grid/level and building-template GUI, selection groups/window,
-   replicate and explicit assignment copying; reusable named materials and
-   catalog section UI. Native offsets/releases/springs need formulation-specific
-   verification before they become simple assignment flags.
-2. Improve integrated case selection and result browsing across independent,
+1. Promote the existing native `GenericElement` and recorder abstraction
+   to explicit Studio/headless element definitions beyond elastic frame members.
+   Start with a bounded native shell example in a compatible 3D six-DOF
+   domain, and a separate translational three-DOF brick/solid domain (do not
+   silently mix incompatible node DOFs). Existing `test_native_shell.py`,
+   `test_generic_element.py` and `osmg.workbench.demo` independently verify
+   native shell/brick behavior and explicit element topology. The main Studio
+   schema/worker still accepts elastic frames only. Expose truthful native
+   force/stress response labels and explicit unsupported-operation checks.
+2. Expand canvas window selection, persistent groups, richer template/story
+   views, reusable named materials, and explicit offsets/releases/springs
+   when supported by formulation-specific numerical verification.
+3. Improve integrated case selection and result browsing across independent,
    retained-state and dynamic runs; keep frozen-tangent analysis a distinct
    future implementation, not a synonym for continuation.
-3. Extend dynamic cases to time history only with explicit record, unit and
+4. Extend dynamic cases to time history only with explicit record, unit and
    damping conventions and numerical benchmarks.
-4. Efficient all-member result diagrams, story and member demand tables,
-   explicit topology/response schemas for shell and solid elements, object-to-
-   analysis-element mapping and mesh/constraint validation.
-5. Regression and performance verification using realistic but transparent
+5. Efficient all-member result diagrams, story and member demand tables,
+   object-to-analysis-element mapping and mesh/constraint validation.
+6. Regression and performance verification using realistic but transparent
    examples. Keep unsupported operations explicit and ephemeral execution
    separate from model history.

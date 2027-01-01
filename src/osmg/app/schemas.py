@@ -334,6 +334,37 @@ class SequenceCaseInput(JsonModel):
     stages: list[SequenceStageInput] = Field(min_length=1, max_length=MAX_CASES)
 
 
+class ReferenceLineInput(JsonModel):
+    """Named construction datum in declared model length units."""
+
+    name: Name
+    coordinate: FiniteFloat
+
+
+class ReferenceGridInput(JsonModel):
+    """Ordered, nonuniform reference ordinates on one global axis."""
+
+    axis: Literal['X', 'Y', 'Z']
+    lines: list[ReferenceLineInput] = Field(min_length=1, max_length=250)
+
+    @model_validator(mode='after')
+    def validate_lines(self) -> Self:
+        """Ensure unique labels and strictly increasing ordinates.
+
+        Raises:
+            ValueError: Invalid grid geometry or labels.
+        """
+        _unique([line.name for line in self.lines], 'Grid line')
+        for a, b in zip(self.lines, self.lines[1:], strict=False):
+            if (
+                not math.isfinite(b.coordinate - a.coordinate)
+                or a.coordinate >= b.coordinate
+            ):
+                msg = 'Reference grid coordinates must increase strictly with finite spans.'
+                raise ValueError(msg)
+        return self
+
+
 class ModelInput(JsonModel):
     """A consistent model definition, possibly an incomplete draft.
 
@@ -347,6 +378,9 @@ class ModelInput(JsonModel):
     name: Name
     dimensionality: Literal['2D Frame', '3D Frame']
     units: UnitSystem
+    reference_grids: list[ReferenceGridInput] = Field(
+        default_factory=list, max_length=3
+    )
     nodes: list[NodeInput] = Field(default_factory=list, max_length=MAX_NODES)
     sections: list[SectionInput] = Field(
         default_factory=list, max_length=MAX_SECTIONS
@@ -376,8 +410,18 @@ class ModelInput(JsonModel):
 
     @model_validator(mode='after')
     def validate_model(self) -> Self:
-        """Check model references, DOFs, unique connectivity and input limits."""
+        """Check model references, DOFs, unique connectivity and input limits.
+
+        Raises:
+            ValueError: Invalid reference grid axis.
+        """
         self._validate_size()
+        _unique([grid.axis for grid in self.reference_grids], 'Reference grid axis')
+        if self.dimensionality == '2D Frame' and any(
+            grid.axis == 'Y' for grid in self.reference_grids
+        ):
+            msg = '2D models support only X and Z reference grids.'
+            raise ValueError(msg)
         ndm = 2 if self.dimensionality == '2D Frame' else 3
         ndf = 3 if self.dimensionality == '2D Frame' else 6
         node_names = _unique([node.name for node in self.nodes], 'Node')

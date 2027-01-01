@@ -34,7 +34,7 @@ There are two explicit validation scopes:
   SHA-256, units, and object/load counts. Reference-consistent drafts can be
   empty or incomplete, and saved execution options (selected case/steps) are
   ignored. It does not start a solver or imply run readiness. Counts include
-  named load patterns, static/modal/spectrum/sequence cases, mass sources,
+  reference grids, named load patterns, static/modal/spectrum/sequence cases, mass sources,
   combinations, stored sequence stages and nodal mass assignments. The `inline_case_*` and `pattern_*`
   load counts distinguish inline and reusable assignments; `nodal_loads` and
   `member_loads` are their respective totals. These are counts of stored
@@ -86,6 +86,17 @@ Use a consistent system of force, length, and time units. The model's
 In the example, the fixed-base horizontal load is 20,000 N and the final
 tip displacement is 0.0225 m. Native local member end actions are reported
 alongside nodal displacements and reactions.
+
+## Model generation and batch editing
+
+[Modeling productivity](modeling-productivity.md) documents model-only
+building recipes, named construction grids/levels and atomic selected-object
+edits. The same Python and JSON operations as Studio are available without
+the browser: `python -m osmg.app.building_cli recipe.json` expands a recipe,
+`osmg.app.bulk_api.edit_model` generates validated batch assignment or
+replication candidates, and the [section catalog](section-catalog.md) returns
+explicit elastic W-shape section properties. Publishing a persistent model
+revision is separate from previewing these candidates.
 
 ## Reusable load patterns and simultaneous load cases
 

@@ -70,3 +70,12 @@ assert.deepEqual(snapPlanePoint([2,0],drawCandidates(ghostModel,xy),xy,100)?.poi
 // Stale candidates from another work plane are ignored defensively.
 assert.deepEqual(snapPlanePoint([3,1],yzCandidates,xy,100)?.point,{coordinates:[3,1,5]})
 console.log('3D XY/XZ/YZ offsets, true world snap identity, no projected false connectivity, exact typed length passed')
+
+const named: DrawSettings = {...settings, referenceGrids:[
+  {axis:'X',lines:[{name:'A',coordinate:0.4},{name:'B',coordinate:3.7}]},
+  {axis:'Z',lines:[{name:'Base',coordinate:0},{name:'Roof',coordinate:5.2}]}
+]}
+assert.deepEqual(snapPlanePoint([3.3,4.9],[],named,100)?.point.coordinates,[3.7,5.2])
+assert.deepEqual(snapPlanePoint([3.3,4.9],[],{...named,referenceGrids:named.referenceGrids!.slice(0,1)},100)?.point.coordinates,[3.7,5])
+assert.deepEqual(snapPlanePoint([3.3,4.9],[],{...named,ortho:true},100,{coordinates:[0.4,4.8]})?.point.coordinates,[3.7,4.8])
+assert.deepEqual(snapPlanePoint([3.3,4.9],[],{...named,snapGrid:false},100)?.point.coordinates,[3.3,4.9])

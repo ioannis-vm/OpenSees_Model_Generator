@@ -47,7 +47,7 @@ jobs:
         run: |
           python -m osmg.app --ui-directory app/dist > /tmp/osmg-studio.log 2>&1 &
           server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          trap 'status=$?; kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; if [ "$status" -ne 0 ]; then cat /tmp/osmg-studio.log; fi; exit "$status"' EXIT
           for i in $(seq 1 30); do
             if curl --fail --silent http://127.0.0.1:8765/api/health; then break; fi
             sleep 1
@@ -57,14 +57,22 @@ jobs:
           npm --prefix app run test:batch
           npm --prefix app run test:sequence
           npm --prefix app run test:dynamics
+          npm --prefix app run test:building-template
+          npm --prefix app run test:catalog
+          npm --prefix app run test:bulk
+          npm --prefix app run test:named-grid
       - name: Verify immutable model revision workflow
         run: |
-          python -m osmg.app --ui-directory app/dist --project-store "$RUNNER_TEMP/osmg-studio-revisions.sqlite3" > /tmp/osmg-version-store.log 2>&1 &
+          # A new server must not accidentally detect the preceding server's health
+          # while it is still shutting down. Use a dedicated port and mode check.
+          export OSMG_STUDIO_URL=http://127.0.0.1:8766/
+          python -m osmg.app --ui-directory app/dist --port 8766 --project-store "$RUNNER_TEMP/osmg-studio-revisions.sqlite3" > /tmp/osmg-version-store.log 2>&1 &
           server_pid=$!
-          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          trap 'status=$?; kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; if [ "$status" -ne 0 ]; then cat /tmp/osmg-version-store.log; fi; exit "$status"' EXIT
           for i in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:8765/api/health; then break; fi
+            if curl --fail --silent "${OSMG_STUDIO_URL}api/health" | grep -q '"project_store":"enabled"'; then break; fi
+            kill -0 "$server_pid"
             sleep 1
           done
-          curl --fail --silent http://127.0.0.1:8765/api/health
+          curl --fail --silent "${OSMG_STUDIO_URL}api/health" | grep -q '"project_store":"enabled"'
           npm --prefix app run test:versions

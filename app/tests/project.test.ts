@@ -361,3 +361,15 @@ test("mass source, modal and response spectrum definitions roundtrip and referen
   bad.mass_sources![0].masses[0].values[0] = -1;
   assert.throws(() => validateProject(bad), /nonnegative/);
 });
+
+test("named construction grids persist and do not constrain geometry", () => {
+  const base = makeExample();
+  const project = {...base, reference_grids:[{axis:"Z" as const,lines:[{name:"Roof",coordinate:5.7}]}]};
+  const parsed = parseProjectFile(serializeProjectFile(makeDocument(project))).document.project;
+  assert.deepEqual(parsed.reference_grids,project.reference_grids);
+  assert.deepEqual(parsed.nodes,base.nodes);
+  const spatial = changeDimension(project,"3D Frame");
+  assert.deepEqual(spatial.reference_grids,project.reference_grids);
+  assert.throws(()=>changeDimension({...spatial,reference_grids:[{axis:"Y",lines:[{name:"A",coordinate:0}]}]},"2D Frame"),/Remove the Y/);
+  assert.throws(()=>validateProject({...project,reference_grids:[{axis:"Z",lines:[{name:"Roof",coordinate:3},{name:"Base",coordinate:0}]}]}),/Invalid reference grid/);
+});

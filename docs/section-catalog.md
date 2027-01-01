@@ -89,3 +89,31 @@ Define desired load patterns and factors explicitly.
 
 The catalog command emits machine-readable JSON on stdout and structured
 errors on stderr with nonzero status. It has no browser or internet dependency.
+
+## Studio and local JSON API
+
+Choose **Define → Import W-shape from catalog…** in Studio. The dialog lists
+the same historical catalog, accepts only recognized explicit model units,
+and requires a unique section name, positive E and G in model units, and a
+deliberately selected major axis. Preview the converted geometry first.
+Changing an input invalidates the preview; Cancel does not edit the model.
+Accepting adds one normal editable section and is one undoable model edit.
+The preview does not assign the section to a member or add loading.
+
+Agents can obtain the same list from `GET /api/section-catalog` and preview
+the identical conversion with `POST /api/section-catalog/preview`, e.g.:
+
+```json
+{
+  "shape": "W14X90",
+  "name": "MainBeam",
+  "units": "N-m",
+  "e_mod": 200000000000,
+  "g_mod": 77000000000,
+  "major_axis": "local_z"
+}
+```
+
+The response envelope contains the exact resolved `shape`, catalog `source`,
+and the validated `section` ready to insert into model JSON. Neither endpoint
+writes to a model or revision store.

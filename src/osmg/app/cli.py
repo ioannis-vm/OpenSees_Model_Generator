@@ -323,6 +323,7 @@ def _validated_model(args: argparse.Namespace) -> dict[str, Any]:
         'modal_cases',
         'response_spectrum_cases',
         'sequence_cases',
+        'reference_grids',
     )
     counts = {kind: len(document[kind]) for kind in collections}
     # Count stored assignment records once, independent of which cases use

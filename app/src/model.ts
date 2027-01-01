@@ -54,10 +54,12 @@ export type ResponseSpectrumCase = {
 };
 export type SequenceStage = { case_name: string; load_scale?: number };
 export type SequenceCase = { name: string; stages: SequenceStage[] };
+export type ReferenceGrid = { axis: "X" | "Y" | "Z"; lines: { name: string; coordinate: number }[] };
 export type Project = {
   name: string;
   dimensionality: Dimension;
   units: string;
+  reference_grids?: ReferenceGrid[];
   nodes: Node[];
   sections: Section[];
   beams: Beam[];
@@ -189,6 +191,8 @@ export function changeDimension(
       "Dimension conversion is unavailable while mass, modal or spectrum definitions exist. Revise those definitions before converting the model.",
     );
   const to3 = dimensionality === "3D Frame";
+  if (!to3 && p.reference_grids?.some(grid => grid.axis === "Y"))
+    throw Error("Remove the Y reference grid before converting to 2D.");
   const negate = (value: number) => (value === 0 ? 0 : -value);
   const changeOwner = <T extends LoadAssignments>(c: T): T => ({
     ...c,
@@ -258,6 +262,23 @@ export function validateProject(value: unknown): asserts value is Project {
     )
       throw Error("Invalid or duplicate " + label + " name.");
   };
+  const grids = p.reference_grids;
+  if (grids !== undefined) {
+    if (!Array.isArray(grids) || grids.length > 3 || grids.some(grid =>
+      !grid || !axes(p.dimensionality).includes(grid.axis) ||
+      Object.keys(grid).some(k => k !== "axis" && k !== "lines") ||
+      !Array.isArray(grid.lines) || !grid.lines.length || grid.lines.length > 250 ||
+      grid.lines.some((line, i) => !line || typeof line.name !== "string" ||
+        !line.name.trim() || line.name !== line.name.trim() || line.name.length > 80 ||
+        /[<>:"/\\|?*\x00-\x1f\x7f]/.test(line.name) ||
+        Object.keys(line).some(k => k !== "name" && k !== "coordinate") ||
+        typeof line.coordinate !== "number" || !Number.isFinite(line.coordinate) ||
+        (i > 0 && (!(line.coordinate > grid.lines[i-1].coordinate) ||
+          !Number.isFinite(line.coordinate - grid.lines[i-1].coordinate)))) ||
+      new Set(grid.lines.map(line => line.name)).size !== grid.lines.length) ||
+      new Set(grids.map(grid => grid.axis)).size !== grids.length)
+      throw Error("Invalid reference grid: unique axes, named finite increasing ordinates required.");
+  }
   names(p.nodes, "node");
   names(p.sections, "section");
   names(p.beams, "beam");

@@ -22,6 +22,9 @@ from osmg.app.batch_api import (
     AnalyzeBatchResponse,
     analyze_batch,
 )
+from osmg.app.building_api import register_building_routes
+from osmg.app.bulk_api import register_bulk_routes
+from osmg.app.catalog_api import register_catalog_routes
 from osmg.app.member_demands import (
     MemberDemandRequest,
     MemberDemandResponse,
@@ -231,6 +234,9 @@ def create_app(
         except (ValueError, KeyError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    register_building_routes(application)
+    register_bulk_routes(application)
+    register_catalog_routes(application)
     register_project_routes(application, store)
     register_sequence_routes(application, _WORKERS)
     register_modal_routes(application, _WORKERS)

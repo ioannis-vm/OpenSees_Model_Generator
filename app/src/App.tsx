@@ -6,6 +6,10 @@ import {
   type MouseEvent,
 } from "react";
 import Viewport from "./Viewport";
+import BuildingTemplateDialog from "./BuildingTemplateDialog";
+import BulkModelDialog from "./BulkModelDialog";
+import CatalogDialog from "./CatalogDialog";
+import GridDialog from "./GridDialog";
 import DemandDialog from "./DemandDialog";
 import { CaseBatchDialog, BatchResults } from "./CaseBatchDialog";
 import {
@@ -319,6 +323,10 @@ export default function App() {
     | "pattern"
     | "member"
     | "demand"
+    | "building-template"
+    | "bulk"
+    | "reference-grid"
+    | "catalog"
     | null
   >(null);
   const [combinationName, setCombinationName] = useState<string | undefined>();
@@ -465,6 +473,10 @@ export default function App() {
   const activeStep = result?.steps[step];
   const currentModel = result?.model || viewModel(project);
   const isPlanar = project.dimensionality === "2D Frame";
+  const normalAxis = workPlane === "XY" ? "Z" : workPlane === "XZ" ? "Y" : "X";
+  const normalDatums = project.reference_grids?.find(
+    (grid) => grid.axis === normalAxis,
+  )?.lines ?? [];
   const selectedDrawSection = sectionNames.includes(drawSection)
     ? drawSection
     : sectionNames[0] || "";
@@ -1947,6 +1959,11 @@ export default function App() {
             shortcut: "Ctrl+N",
           },
           {
+            label: "New building template…",
+            onClick: () => setDialog("building-template"),
+            disabled: running,
+          },
+          {
             label: "Open JSON…",
             onClick: () => fileInput.current?.click(),
             disabled: running,
@@ -1994,6 +2011,11 @@ export default function App() {
           },
         ],
         [
+          {
+            label: "Batch assign / replicate…",
+            onClick: () => setDialog("bulk"),
+            disabled: running || (!project.nodes.length && !project.beams.length),
+          },
           {
             label: "Edit selected object",
             onClick: () => selection && editObject(selection),
@@ -2101,7 +2123,17 @@ export default function App() {
               setDynamicsTab("spectrum");
             },
           },
+          {
+            label: "Reference grids and levels…",
+            onClick: () => setDialog("reference-grid"),
+            disabled: running,
+          },
           { label: "Elastic sections", onClick: () => setPage("sections") },
+          {
+            label: "Import W-shape from catalog…",
+            onClick: () => setDialog("catalog"),
+            disabled: running,
+          },
           { label: "Supports", onClick: () => setPage("supports") },
         ],
       ],
@@ -2110,6 +2142,11 @@ export default function App() {
       label: "Assign",
       groups: [
         [
+          {
+            label: "Batch assign selected objects…",
+            onClick: () => setDialog("bulk"),
+            disabled: running || (!project.nodes.length && !project.beams.length),
+          },
           {
             label: "Fixed support to selected node",
             onClick: () =>
@@ -2545,6 +2582,26 @@ export default function App() {
                       onChange={setPlaneOffset}
                     />
                   </label>
+                  {!!normalDatums.length && (
+                    <label>
+                      Datum{" "}
+                      <select
+                        aria-label="Named work plane datum"
+                        value={normalDatums.find((line) => line.coordinate === planeOffset)?.name ?? ""}
+                        onChange={(e) => {
+                          const line = normalDatums.find((datum) => datum.name === e.target.value);
+                          if (line) setPlaneOffset(line.coordinate);
+                        }}
+                      >
+                        <option value="">Custom offset</option>
+                        {normalDatums.map((line) => (
+                          <option value={line.name} key={line.name}>
+                            {line.name} ({line.coordinate})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                 </>
               )}
               <label>
@@ -2609,6 +2666,7 @@ export default function App() {
           <section className="viewport">
             <Viewport
               model={currentModel}
+              referenceGrids={project.reference_grids}
               displacements={
                 isolatedCaseView ? undefined : activeStep?.displacements
               }
@@ -2840,6 +2898,63 @@ export default function App() {
             × Delete object
           </button>
         </div>
+      )}
+      {dialog === "reference-grid" && (
+        <GridDialog
+          project={project}
+          onCancel={() => setDialog(null)}
+          onAccept={(model) => {
+            if (running) return;
+            validateProject(model);
+            edit(model, undefined, "Reference grids and levels updated");
+            setDialog(null);
+          }}
+        />
+      )}
+      {dialog === "building-template" && (
+        <BuildingTemplateDialog
+          onCancel={() => setDialog(null)}
+          onCreate={(model) => {
+            if (running || !confirmReplacement("Create the generated building")) return;
+            validateProject(model);
+            edit(model, { caseName: model.cases[0]?.name, steps: 4 },
+              "Building template created · run analysis to refresh results");
+            setSelection(null);
+            setDrawMode("select");
+            setContext(null);
+            setPage("nodes");
+            setDialog(null);
+          }}
+        />
+      )}
+      {dialog === "bulk" && (
+        <BulkModelDialog
+          project={project}
+          selected={selection}
+          onCancel={() => setDialog(null)}
+          onApply={(model) => {
+            if (running) return;
+            validateProject(model);
+            edit(model, undefined, "Batch model edit applied");
+            setDrawMode("select");
+            setContext(null);
+            setDialog(null);
+          }}
+        />
+      )}
+      {dialog === "catalog" && (
+        <CatalogDialog
+          project={project}
+          onCancel={() => setDialog(null)}
+          onAccept={(section) => {
+            if (running) return;
+            const updated = { ...project, sections: [...project.sections, section] };
+            validateProject(updated);
+            edit(updated, undefined, "Catalog section imported");
+            setPage("sections");
+            setDialog(null);
+          }}
+        />
       )}
       {dialog === "case" && (
         <LoadCaseDialog

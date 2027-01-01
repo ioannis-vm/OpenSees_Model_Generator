@@ -184,6 +184,7 @@ def test_empty_and_partial_draft_definition() -> None:
         'modal_cases': [],
         'response_spectrum_cases': [],
         'sequence_cases': [],
+        'reference_grids': [],
     }
     with pytest.raises(ValidationError):
         AnalyzeRequest.model_validate({**model.model_dump(), 'case_name': 'D'})
@@ -221,3 +222,44 @@ def test_unrestrained_draft_is_valid_but_execution_rejected(
         ValidationError, match='At least one degree of freedom must be restrained'
     ):
         AnalyzeRequest.model_validate({**definition, 'case_name': 'D'})
+
+
+def test_reference_grids(definition: dict[str, Any]) -> None:
+    """Datum edits are model-only, without node motion or structural constraints."""
+    from osmg.app.model_document import model_sha256  # noqa: PLC0415
+    from osmg.app.project_diff import semantic_diff  # noqa: PLC0415
+
+    before = ModelInput.model_validate(definition)
+    grids = [
+        {
+            'axis': 'Z',
+            'lines': [
+                {'name': 'Base', 'coordinate': 0},
+                {'name': 'Roof', 'coordinate': 5.5},
+            ],
+        }
+    ]
+    after = ModelInput.model_validate({**definition, 'reference_grids': grids})
+    assert before.nodes == after.nodes
+    assert before.supports == after.supports
+    a, b = model_sha256(before), model_sha256(after)
+    assert a != b
+    diff = semantic_diff(before.model_dump(), after.model_dump(), a, b)
+    assert 'Z' in diff['collections']['reference_grids']['added']
+    with pytest.raises(ValidationError):
+        ModelInput.model_validate(
+            {**definition, 'reference_grids': [*grids, *grids]}
+        )
+    with pytest.raises(ValidationError):
+        ModelInput.model_validate(
+            {**definition, 'reference_grids': [{**grids[0], 'axis': 'Y'}]}
+        )
+    with pytest.raises(ValidationError):
+        ModelInput.model_validate(
+            {
+                **definition,
+                'reference_grids': [
+                    {**grids[0], 'lines': list(reversed(grids[0]['lines']))}
+                ],
+            }
+        )

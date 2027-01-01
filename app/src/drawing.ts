@@ -1,3 +1,4 @@
+import type { ReferenceGrid } from "./model";
 /** CAD tools for an orthogonal model-space work plane. */
 export type DrawPoint = {
   coordinates: number[]
@@ -17,6 +18,7 @@ export type DrawSettings = {
   plane?: WorkPlaneName
   /** Absolute orthogonal coordinate: Z for XY, Y for XZ, X for YZ. */
   offset?: number
+  referenceGrids?: ReferenceGrid[]
 }
 export type WorkPlane = {
   dimension: 2 | 3
@@ -116,6 +118,10 @@ export function drawCandidates(model: DrawModel, settings: DrawSettings): Candid
   return candidates
 }
 
+export function planeGridLines(plane: WorkPlane, grids?: ReferenceGrid[]) {
+  return [...plane.name].map(axis => grids?.find(grid => grid.axis === axis)?.lines ?? [])
+}
+
 function constrained(raw: number[], anchorLocal: number[] | null, ortho: boolean) {
   if (!ortho || !anchorLocal) return { coordinates: [...raw], locked: -1 }
   const [u, v] = anchorLocal
@@ -147,13 +153,24 @@ export function snapPlanePoint(
     if (distance < bestDistance) { best = candidate; bestDistance = distance }
   }
   if (best) return best
-  if (settings.snapGrid && Number.isFinite(settings.gridSpacing) && settings.gridSpacing > 0) {
+  if (settings.snapGrid) {
     const g = settings.gridSpacing
+    const lines = planeGridLines(plane, settings.referenceGrids)
+    let snapped = false
     for (let i = 0; i < 2; i++) {
-      if (i !== locked) coordinates[i] = Math.round(coordinates[i] / g) * g
+      if (i === locked) continue
+      if (lines[i].length) {
+        const coord = coordinates[i]
+        coordinates[i] = lines[i].reduce((best, line) =>
+          Math.abs(line.coordinate - coord) < Math.abs(best.coordinate - coord) ? line : best).coordinate
+        snapped = true
+      } else if (Number.isFinite(g) && g > 0) {
+        coordinates[i] = Math.round(coordinates[i] / g) * g
+        snapped = true
+      }
     }
     if (!coordinates.every(Number.isFinite)) return null
-    return { point: { coordinates: planeToWorld(coordinates, plane) }, source: 'grid' }
+    return { point: { coordinates: planeToWorld(coordinates, plane) }, source: snapped ? 'grid' : locked >= 0 ? 'ortho' : 'free' }
   }
   return { point: { coordinates: planeToWorld(coordinates, plane) }, source: locked >= 0 ? 'ortho' : 'free' }
 }

@@ -97,6 +97,7 @@ function completeModel(value: unknown): Project {
     "cases",
     "combinations",
     "load_patterns",
+    "reference_grids",
     "mass_sources",
     "modal_cases",
     "sequence_cases",

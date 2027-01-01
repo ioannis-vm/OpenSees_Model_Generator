@@ -1,7 +1,7 @@
 """A bounded, explicit orthogonal building-frame recipe for the headless API.
 
 This is a model-generation convenience, not a structural design or code-load
-generator. It emits the same AnalyzeRequest as the editor and CLI.
+generator. It emits the same ModelInput as the editor and CLI; run selection is separate.
 """
 
 from __future__ import annotations
@@ -33,9 +33,12 @@ from osmg.app.schemas import (
     CombinationInput,
     JsonModel,
     LoadPatternInput,
+    ModelInput,
     Name,
     NodalLoadInput,
     NodeInput,
+    ReferenceGridInput,
+    ReferenceLineInput,
     SectionInput,
     SupportInput,
     UnitSystem,
@@ -133,7 +136,7 @@ class BuildingCase(BuildingLoadPattern):
         return self
 
 
-class BuildingInput(JsonModel):
+class BuildingModelInput(JsonModel):
     """Recipe input for complete rectangular 3D frame grids.
 
     Every elevated level has X and Y beams at adjacent grid intersections
@@ -166,6 +169,11 @@ class BuildingInput(JsonModel):
     combinations: list[CombinationInput] = Field(
         default_factory=list, max_length=MAX_COMBINATIONS
     )
+
+
+class BuildingInput(BuildingModelInput):
+    """Backward-compatible recipe plus an explicit static run selection."""
+
     case_name: Name
     steps: int = Field(default=1, ge=1, le=MAX_STEPS)
 
@@ -198,7 +206,7 @@ def _tributary_widths(grid: list[GridLine]) -> dict[str, float]:
     }
 
 
-def _validate_recipe(spec: BuildingInput) -> None:
+def _validate_recipe(spec: BuildingModelInput) -> None:
     _ordered(
         [x.name for x in spec.x_grid], [x.coordinate for x in spec.x_grid], 'X grid'
     )
@@ -254,7 +262,7 @@ def _validate_recipe(spec: BuildingInput) -> None:
         raise ValueError(msg)
 
 
-def _members(spec: BuildingInput) -> list[BeamInput]:
+def _members(spec: BuildingModelInput) -> list[BeamInput]:
     members: list[BeamInput] = []
     overrides = {item.level: item for item in spec.story_sections}
     for lower, upper in pairwise(spec.levels):
@@ -309,7 +317,9 @@ def _add_load(
     values_by_node[name] = total
 
 
-def _floor_areas(spec: BuildingInput) -> tuple[dict[tuple[str, str], float], float]:
+def _floor_areas(
+    spec: BuildingModelInput,
+) -> tuple[dict[tuple[str, str], float], float]:
     widths_x = _tributary_widths(spec.x_grid)
     widths_y = _tributary_widths(spec.y_grid)
     areas = {
@@ -365,7 +375,7 @@ def _expand_loads(
 
 
 def _load_definitions(
-    spec: BuildingInput, known_nodes: set[str]
+    spec: BuildingModelInput, known_nodes: set[str]
 ) -> tuple[list[LoadPatternInput], list[CaseInput]]:
     areas, total_area = _floor_areas(spec)
     patterns = [
@@ -390,8 +400,8 @@ def _load_definitions(
     return patterns, cases
 
 
-def building_frame(spec: BuildingInput) -> AnalyzeRequest:
-    """Expand an explicit recipe into the canonical structured analysis request.
+def building_model(spec: BuildingModelInput) -> ModelInput:
+    """Expand a model-only recipe into the canonical editable model.
 
     No automatic self-weight, mass, member loads, design checks, code load
     factors or load combinations are generated. Section weight metadata does
@@ -399,9 +409,7 @@ def building_frame(spec: BuildingInput) -> AnalyzeRequest:
     physical source are added. User-defined patterns expand once; each case
     may apply signed factors to named patterns, or retain inline loads.
     Explicit combinations are preserved as model definitions, not executed.
-    Canonical case resolution and the existing native solver apply the factors,
-    and the canonical API validates the final model
-    and the existing native solver performs the analysis. Invalid geometry,
+    Cases retain their explicit factors; no solver is run. Invalid geometry,
     assignments, loads or expansion limits are rejected before analysis.
     """
     _validate_recipe(spec)
@@ -423,10 +431,33 @@ def building_frame(spec: BuildingInput) -> AnalyzeRequest:
         for y in spec.y_grid
     ]
     patterns, cases = _load_definitions(spec, {node.name for node in nodes})
-    return AnalyzeRequest(
+    return ModelInput(
         name=spec.name,
         dimensionality='3D Frame',
         units=spec.units,
+        reference_grids=[
+            ReferenceGridInput(
+                axis='X',
+                lines=[
+                    ReferenceLineInput(name=line.name, coordinate=line.coordinate)
+                    for line in spec.x_grid
+                ],
+            ),
+            ReferenceGridInput(
+                axis='Y',
+                lines=[
+                    ReferenceLineInput(name=line.name, coordinate=line.coordinate)
+                    for line in spec.y_grid
+                ],
+            ),
+            ReferenceGridInput(
+                axis='Z',
+                lines=[
+                    ReferenceLineInput(name=level.name, coordinate=level.elevation)
+                    for level in spec.levels
+                ],
+            ),
+        ],
         nodes=nodes,
         sections=spec.sections,
         beams=_members(spec),
@@ -434,6 +465,12 @@ def building_frame(spec: BuildingInput) -> AnalyzeRequest:
         load_patterns=patterns,
         cases=cases,
         combinations=spec.combinations,
-        case_name=spec.case_name,
-        steps=spec.steps,
+    )
+
+
+def building_frame(spec: BuildingInput) -> AnalyzeRequest:
+    """Expand a legacy recipe and validate its separately selected static run."""
+    model = building_model(spec)
+    return AnalyzeRequest(
+        **model.model_dump(), case_name=spec.case_name, steps=spec.steps
     )
