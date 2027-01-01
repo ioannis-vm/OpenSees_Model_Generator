@@ -163,6 +163,17 @@ by load step. Context actions are tied to selected geometry. Successful results
 are invalidated by input changes. Each native analysis runs in an isolated
 subprocess; the JSON API is deliberately bounded and loopback-only.
 
+The planar XZ drawing workspace provides a fixed model-space grid, endpoint
+and midpoint snaps, orthogonal direction constraints and exact typed member
+lengths. Preview geometry does not mutate the model; Escape cancels. A snapped
+midpoint atomically splits the old frame member into two connected segments,
+retaining its section and the existing support/load assignments. Merely crossing
+an unsnapped member does not connect it. Three-dimensional model inspection and
+editing remain available, but direct 3D drawing needs a working-plane system.
+The menu bar and load-case/analysis-options dialogs expose actual commands;
+Cancel changes nothing. Numerical blanks are rejected rather than silently
+interpreted as zero. This is a small but end-to-end workspace, not a static page.
+
 For the desktop interaction model (not branding or visual style), see CSI's
 [modeling process](https://docs.csiamerica.com/help-files/sap/Getting_Started/Modeling_Process.htm),
 [draw/select modes](https://docs.csiamerica.com/help-files/sap/Menus/Draw/Draw_Mode.htm),

@@ -39,23 +39,45 @@ For development, launch the local Python backend in one terminal and use
    output. The unit-system label does not convert values.
 
 This first release solves independent linear elastic static 2D and 3D
-frame models through the local OSMG/OpenSeesPy API. It is not a CAD
+frame models through the local OSMG/OpenSeesPy API. It is not a full 3D CAD
 editor, nonlinear/dynamic analysis application, design-check tool, or
 replacement for verified engineering software. Model topology, case setups,
 and section properties remain the engineer's responsibility.
 
 ### Browser smoke test
 
-With the production frontend and local backend running, install the optional
-test runner into the frontend checkout and run:
+With the production frontend and local backend running, install Chromium
+using the locked Playwright development dependency and run:
 
 ```sh
-npm install --no-save playwright
+npm ci
 npx playwright install chromium
-node tests/smoke.cjs
+npm run test:model
+npm run test:browser
 ```
 
 The test exercises real analysis, step changes, load editing via a context
 menu, reanalysis, JSON save/open, dependency-aware deletion, and 3D conversion.
 Use `OSMG_STUDIO_URL` for a different local URL or
-`CHROMIUM_EXECUTABLE_PATH` to use an installed compatible Chromium binary.
+`CHROMIUM_EXECUTABLE_PATH` to use an installed compatible Chromium binary. Optional `OSMG_CHROMIUM_ARGS` accepts a JSON array of browser launch arguments for specialized headless environments.
+
+### Direct drawing and desktop commands
+
+Use **File → New model…** for a blank project or the included example.
+The drawing toolbar provides Select, Node and Member modes in the 2D XZ
+plane. The grid interval is in model length units. Grid, endpoint and
+midpoint snaps are independent; Ortho constrains a new member's direction
+to horizontal or vertical. Choose the elastic section before drawing.
+Move the cursor, then click a point. For a member, click its start, move
+toward the desired direction, and either click its end or type the exact
+positive member length and press Enter. Escape cancels drawing. A snapped
+endpoint reuses the existing node. A snapped member midpoint creates a
+common node and splits the original member into two connected segments,
+both preserving its section; the entire operation is atomic. Zero-length
+and duplicate members are rejected. Unsnapped geometric crossings do not
+automatically connect. Direct drawing is currently planar only; use the
+tables to edit 3D frame models.
+
+File, Edit, Select, Draw, Define, Assign, Analysis, View and Options are functional command menus.
+**Define → Load cases…** and **Analysis → Analysis options…** open modal
+edit dialogs; Cancel does not alter the model or analysis settings.

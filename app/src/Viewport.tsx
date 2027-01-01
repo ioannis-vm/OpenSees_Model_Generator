@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react'
+import { drawCandidates, planarDistance, planeToScreen, pointAtLength, screenToPlane, snapPlanePoint } from './drawing'
+import type { DrawPoint, DrawSettings, PlaneTransform, SnapResult } from './drawing'
+export type { DrawPoint, DrawSettings } from './drawing'
 
 type Vec3 = [number, number, number]
 type ViewNode = { name: string; coordinates: number[] }
@@ -23,6 +26,9 @@ export type ViewportProps = {
   showNodes?: boolean
   supports?: { node: string; dofs: boolean[] }[]
   loads?: { node: string; values: number[] }[]
+  draw?: DrawSettings
+  onDrawNode?: (point: DrawPoint) => void
+  onDrawMember?: (start: DrawPoint, end: DrawPoint) => void
 }
 type WorldEdge = { name: string; nodes: [string, string] }
 type WorldFace = { name: string; nodes: string[] }
@@ -311,6 +317,62 @@ function drawBoundaryConditions(
   }
 }
 
+function drawModelGrid(
+  ctx: CanvasRenderingContext2D, transform: PlaneTransform,
+  size: { width: number; height: number }, spacing: number,
+) {
+  if (!(spacing > 0) || !Number.isFinite(spacing) || !(transform.pixelsPerUnit > 0)) return
+  const a = screenToPlane(0, size.height, transform)
+  const b = screenToPlane(size.width, 0, transform)
+  // Keep the exact snap interval even when zoomed far out. Only the display
+  // skips minor subdivisions to prevent a dense/slow grid.
+  const step = spacing * Math.max(1, Math.ceil(12 / (spacing * transform.pixelsPerUnit)))
+  const startX = Math.ceil(a[0] / step), endX = Math.floor(b[0] / step)
+  const startZ = Math.ceil(a[1] / step), endZ = Math.floor(b[1] / step)
+  ctx.lineWidth = 0.7
+  ctx.strokeStyle = COLORS.grid
+  ctx.beginPath()
+  for (let i = 0; i <= endX - startX && i < 1000; i++) {
+    const x = planeToScreen([(startX + i) * step, 0], transform).x
+    ctx.moveTo(x, 0); ctx.lineTo(x, size.height)
+  }
+  for (let i = 0; i <= endZ - startZ && i < 1000; i++) {
+    const y = planeToScreen([0, (startZ + i) * step], transform).y
+    ctx.moveTo(0, y); ctx.lineTo(size.width, y)
+  }
+  ctx.stroke()
+  ctx.strokeStyle = '#54738d'; ctx.lineWidth = 1
+  ctx.beginPath()
+  ctx.moveTo(transform.originX, 0); ctx.lineTo(transform.originX, size.height)
+  ctx.moveTo(0, transform.originY); ctx.lineTo(size.width, transform.originY)
+  ctx.stroke()
+}
+
+function drawConstructionPreview(
+  ctx: CanvasRenderingContext2D, transform: PlaneTransform,
+  start: DrawPoint | null, cursor: SnapResult | null,
+) {
+  if (!cursor) return
+  const p = planeToScreen(cursor.point.coordinates, transform)
+  ctx.strokeStyle = '#f9d27d'; ctx.fillStyle = '#f9d27d'; ctx.lineWidth = 1.6
+  if (start) {
+    const a = planeToScreen(start.coordinates, transform)
+    ctx.setLineDash([6, 5]); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(p.x, p.y);ctx.stroke()
+    ctx.setLineDash([])
+    ctx.beginPath();ctx.arc(a.x,a.y,4,0,2*Math.PI);ctx.stroke()
+    ctx.font = '11px system-ui, sans-serif'
+    ctx.fillText(planarDistance(start.coordinates, cursor.point.coordinates).toPrecision(5), (a.x+p.x)/2 + 7, (a.y+p.y)/2 - 7)
+  }
+  ctx.beginPath(); ctx.moveTo(p.x - 10, p.y); ctx.lineTo(p.x + 10, p.y)
+  ctx.moveTo(p.x, p.y - 10); ctx.lineTo(p.x, p.y + 10);ctx.stroke()
+  if (cursor.source === 'endpoint') ctx.strokeRect(p.x-5,p.y-5,10,10)
+  else if (cursor.source === 'midpoint') {
+    ctx.beginPath();ctx.moveTo(p.x,p.y-7);ctx.lineTo(p.x+7,p.y+6);ctx.lineTo(p.x-7,p.y+6);ctx.closePath();ctx.stroke()
+  } else {ctx.beginPath();ctx.arc(p.x,p.y,4,0,2*Math.PI);ctx.stroke()}
+  ctx.font = '11px system-ui, sans-serif'
+  ctx.fillText(cursor.source.toUpperCase(),p.x+13,p.y-9)
+}
+
 function distanceToSegment(x: number, y: number, a: Point, b: Point) {
   const dx = b.x - a.x, dy = b.y - a.y
   const t = Math.min(1, Math.max(0, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1)))
@@ -354,16 +416,41 @@ function hitTest(geometry: HitGeometry[], x: number, y: number, includeNodes: bo
 
 export default function Viewport({
   model, displacements, scale = 1, selected = null, onSelect, onContextMenu,
-  showDeformed = true, showNodes = true, supports, loads,
+  showDeformed = true, showNodes = true, supports, loads, draw, onDrawNode, onDrawMember,
 }: ViewportProps) {
   const scene = useMemo(() => buildViewportScene(model, displacements, scale), [model, displacements, scale])
-  const is2D = model.nodes.length > 0 && model.nodes.every(node => node.coordinates.length === 2)
+  const is2D = model.nodes.every(node => node.coordinates.length === 2)
+  const drawMode = draw?.mode ?? 'select'
+  const drawing = drawMode !== 'select' && is2D && !!draw
   const bounds = useMemo(() => modelBounds(scene.positions), [scene.positions])
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: 1, height: 1 })
   const [camera, setCamera] = useState<Camera>(() => is2D ? FRONT : ISO)
   const [dragging, setDragging] = useState(false)
+  const [drawAnchor, setDrawAnchor] = useState<DrawPoint | null>(null)
+  const [rawCursor, setRawCursor] = useState<number[] | null>(null)
+  const [lengthText, setLengthText] = useState('')
+  const [drawMessage, setDrawMessage] = useState('')
+  const [frozenBounds, setFrozenBounds] = useState<ReturnType<typeof modelBounds> | null>(null)
+  const drawCandidatesList = useMemo(() => draw ? drawCandidates(model, draw) : [], [model, draw])
+  const viewBounds = drawing ? frozenBounds ?? bounds : bounds
+  const planeTransform: PlaneTransform = useMemo(() => {
+    const pixelsPerUnit = Math.min(size.width, size.height) * 0.86 / viewBounds.span * camera.zoom
+    return {
+      originX: size.width / 2 + camera.panX - viewBounds.center[0] * pixelsPerUnit,
+      originY: size.height / 2 + camera.panY + viewBounds.center[2] * pixelsPerUnit,
+      pixelsPerUnit,
+    }
+  }, [size, camera, viewBounds])
+  const snap = useMemo(() => {
+    if (!drawing || !draw || !rawCursor) return null
+    if (drawAnchor && lengthText.trim()) {
+      const typed = pointAtLength(drawAnchor, rawCursor, Number(lengthText), draw, drawCandidatesList)
+      if (typed) return typed
+    }
+    return snapPlanePoint(rawCursor, drawCandidatesList, draw, planeTransform.pixelsPerUnit, drawAnchor)
+  }, [drawing, draw, rawCursor, drawCandidatesList, planeTransform.pixelsPerUnit, drawAnchor, lengthText])
   const gesture = useRef<{ pointer: number; x: number; y: number; moved: boolean; pan: boolean } | null>(null)
 
   const fit = useCallback((view?: Camera) => {
@@ -386,11 +473,29 @@ export default function Viewport({
     return () => resize.disconnect()
   }, [])
   useEffect(() => { fit(is2D ? FRONT : ISO) }, [is2D, fit])
+  // Deliberately freeze the CAD work-plane bounds while constructing a model:
+  // creating the first node or extending a member must not shift the drawing.
+  useEffect(() => {
+    setDrawAnchor(null); setRawCursor(null); setLengthText(''); setDrawMessage('')
+    if (drawing) {
+      setFrozenBounds({ center: bounds.center, span: Math.max(bounds.span, (draw?.gridSpacing || 1) * 6) })
+      fit(FRONT)
+    } else setFrozenBounds(null)
+    // Only mode changes reset an in-progress member; model updates and snap
+    // settings do not. A user can explicitly refit the work plane.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drawMode, drawing, fit])
+  const fitView = () => {
+    if (drawing) {
+      setFrozenBounds({ center: bounds.center, span: Math.max(bounds.span, (draw?.gridSpacing || 1) * 6) })
+      fit(FRONT)
+    } else fit()
+  }
 
-  const projected = useMemo(() => projectScene(scene.positions, scene.geometry, camera, size, bounds), [scene, camera, size, bounds])
+  const projected = useMemo(() => projectScene(scene.positions, scene.geometry, camera, size, viewBounds), [scene, camera, size, viewBounds])
   const projectedDisplaced = useMemo(
-    () => showDeformed && displacements ? projectScene(scene.deformed, scene.geometry, camera, size, bounds) : null,
-    [scene, showDeformed, displacements, camera, size, bounds],
+    () => showDeformed && displacements ? projectScene(scene.deformed, scene.geometry, camera, size, viewBounds) : null,
+    [scene, showDeformed, displacements, camera, size, viewBounds],
   )
 
   useEffect(() => {
@@ -404,13 +509,14 @@ export default function Viewport({
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     ctx.fillStyle = COLORS.background
     ctx.fillRect(0, 0, size.width, size.height)
-    // Subtle screen-space drafting guides (not a model coordinate grid).
-    ctx.strokeStyle = COLORS.grid
-    ctx.lineWidth = 0.5
-    ctx.beginPath()
-    for (let x = size.width / 2 % 32; x < size.width; x += 32) { ctx.moveTo(x, 0); ctx.lineTo(x, size.height) }
-    for (let y = size.height / 2 % 32; y < size.height; y += 32) { ctx.moveTo(0, y); ctx.lineTo(size.width, y) }
-    ctx.stroke()
+    if (drawing && draw) drawModelGrid(ctx, planeTransform, size, draw.gridSpacing)
+    else {
+      // Screen-space guide outside CAD mode; the CAD grid is model-space.
+      ctx.strokeStyle = COLORS.grid; ctx.lineWidth = 0.5; ctx.beginPath()
+      for (let x = size.width / 2 % 32; x < size.width; x += 32) { ctx.moveTo(x, 0); ctx.lineTo(x, size.height) }
+      for (let y = size.height / 2 % 32; y < size.height; y += 32) { ctx.moveTo(0, y); ctx.lineTo(size.width, y) }
+      ctx.stroke()
+    }
     drawFaces(ctx, projected.faces, COLORS.mesh)
     drawEdges(ctx, projected.edges, COLORS.line, 1.6)
     if (showNodes) drawNodes(ctx, projected.nodes, COLORS.node, 2.4)
@@ -431,11 +537,12 @@ export default function Viewport({
     }
     drawBoundaryConditions(ctx, projected.nodes, camera, is2D, supports ?? [], loads ?? [])
     drawAxes(ctx, camera, size.height)
-    if (!scene.positions.size) {
+    if (drawing) drawConstructionPreview(ctx, planeTransform, drawAnchor, snap)
+    if (!scene.positions.size && !drawing) {
       ctx.fillStyle = COLORS.text; ctx.font = '14px system-ui, sans-serif'; ctx.textAlign = 'center'
       ctx.fillText('Add nodes to begin modeling', size.width / 2, size.height / 2)
     }
-  }, [size, projected, projectedDisplaced, showNodes, selected, camera, scene.positions, is2D, supports, loads])
+  }, [size, projected, projectedDisplaced, showNodes, selected, camera, scene.positions, is2D, supports, loads, drawing, draw, planeTransform, drawAnchor, snap])
 
   // Native listener keeps browser scrolling out of the viewport on wheel.
   useEffect(() => {
@@ -449,17 +556,48 @@ export default function Viewport({
     return () => canvas.removeEventListener('wheel', wheel)
   }, [zoom])
 
+
+  const cancelDraw = () => {
+    setDrawAnchor(null); setLengthText(''); setRawCursor(null); setDrawMessage('Construction cancelled')
+  }
+  function cursorWorld(event: PointerEvent<HTMLCanvasElement>) {
+    const rect = event.currentTarget.getBoundingClientRect()
+    return screenToPlane(event.clientX - rect.left, event.clientY - rect.top, planeTransform)
+  }
+  function commitPoint(point: DrawPoint) {
+    if (drawMode === 'node') {
+      onDrawNode?.(point); setDrawMessage('Node point submitted'); return
+    }
+    if (drawMode !== 'beam') return
+    if (!drawAnchor) {
+      setDrawAnchor(point); setLengthText(''); setDrawMessage('Choose end point or enter length');return
+    }
+    if (planarDistance(drawAnchor.coordinates, point.coordinates) <= 1e-9) {
+      setDrawMessage('Member must have positive length'); return
+    }
+    onDrawMember?.(drawAnchor, point)
+    setDrawAnchor(null); setLengthText(''); setDrawMessage('Member submitted')
+  }
+  function commitLength() {
+    if (!drawing || !draw || !drawAnchor || !rawCursor) return
+    const result = pointAtLength(drawAnchor, rawCursor, Number(lengthText), draw, drawCandidatesList)
+    if (!result) { setDrawMessage('Move cursor to specify direction and enter a positive length'); return }
+    commitPoint(result.point)
+  }
   function pointerDown(event: PointerEvent<HTMLCanvasElement>) {
     if (event.button === 2) return // Right-click is reserved for the object context menu.
+    event.currentTarget.focus()
     event.currentTarget.setPointerCapture(event.pointerId)
     gesture.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, moved: false, pan: event.shiftKey || event.button !== 0 }
   }
   function pointerMove(event: PointerEvent<HTMLCanvasElement>) {
     const state = gesture.current
+    if (drawing && !state?.pan) setRawCursor(cursorWorld(event))
     if (!state || state.pointer !== event.pointerId) return
     const dx = event.clientX - state.x, dy = event.clientY - state.y
     if (!state.moved && Math.hypot(dx, dy) < 3) return
     state.x = event.clientX; state.y = event.clientY; state.moved = true
+    if (drawing && !state.pan) return // left-drag does not orbit a planar drawing
     setDragging(true)
     setCamera(prev => state.pan
       ? { ...prev, panX: prev.panX + dx, panY: prev.panY + dy }
@@ -468,19 +606,32 @@ export default function Viewport({
   function pointerUp(event: PointerEvent<HTMLCanvasElement>) {
     const state = gesture.current
     if (state && !state.moved && !state.pan) {
-      const rect = event.currentTarget.getBoundingClientRect()
-      const layers = projectedDisplaced ? [projectedDisplaced, projected] : [projected]
-      onSelect?.(hitTest(layers, event.clientX - rect.left, event.clientY - rect.top, showNodes))
+      if (drawing && draw) {
+        const raw = cursorWorld(event)
+        setRawCursor(raw)
+        if (drawAnchor && lengthText.trim()) {
+          const typed = pointAtLength(drawAnchor, raw, Number(lengthText), draw, drawCandidatesList)
+          if (typed) commitPoint(typed.point)
+          else setDrawMessage('Enter a positive length and move cursor to specify direction')
+        } else commitPoint(snapPlanePoint(raw, drawCandidatesList, draw, planeTransform.pixelsPerUnit, drawAnchor).point)
+      } else if (drawMode === 'select') {
+        const rect = event.currentTarget.getBoundingClientRect()
+        const layers = projectedDisplaced ? [projectedDisplaced, projected] : [projected]
+        onSelect?.(hitTest(layers, event.clientX - rect.left, event.clientY - rect.top, showNodes))
+      }
     }
     gesture.current = null; setDragging(false)
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
   }
   function keyDown(event: KeyboardEvent<HTMLCanvasElement>) {
     const offset: Record<string, [number, number]> = { ArrowLeft: [-20, 0], ArrowRight: [20, 0], ArrowUp: [0, -20], ArrowDown: [0, 20] }
-    if (event.key === 'Escape') onSelect?.(null)
+    if (event.key === 'Escape') { if (drawing) cancelDraw(); else onSelect?.(null) }
+    else if (drawing && drawAnchor && /^[0-9.eE+-]$/.test(event.key)) setLengthText(text => text + event.key)
+    else if (drawing && drawAnchor && event.key === 'Backspace') setLengthText(text => text.slice(0,-1))
+    else if (drawing && drawAnchor && event.key === 'Enter') commitLength()
     else if (event.key === '+' || event.key === '=') zoom(1.15)
     else if (event.key === '-') zoom(1 / 1.15)
-    else if (event.key.toLowerCase() === 'f') fit()
+    else if (event.key.toLowerCase() === 'f') fitView()
     else if (offset[event.key]) {
       const [dx, dy] = offset[event.key]
       setCamera(c => ({ ...c, panX: c.panX + dx, panY: c.panY + dy }))
@@ -492,15 +643,32 @@ export default function Viewport({
     <section aria-label="Model viewport" style={viewportStyle}>
       <div style={toolbarStyle} role="toolbar" aria-label="Viewport camera">
         <span style={{ fontWeight: 600, marginRight: 3 }}>MODEL VIEW</span>
-        <button type="button" title="Fit model (F)" style={buttonStyle} onClick={() => fit()}>Fit</button>
-        <button type="button" title="Isometric view" style={buttonStyle} onClick={() => fit(ISO)}>ISO</button>
-        <button type="button" title="Plan (XY)" style={buttonStyle} onClick={() => fit(TOP)}>XY</button>
+        <button type="button" title="Fit model (F)" style={buttonStyle} onClick={fitView}>Fit</button>
+        <button type="button" title="Isometric view" style={buttonStyle} disabled={drawing} onClick={() => fit(ISO)}>ISO</button>
+        <button type="button" title="Plan (XY)" style={buttonStyle} disabled={drawing} onClick={() => fit(TOP)}>XY</button>
         <button type="button" title="Front elevation (XZ)" style={buttonStyle} onClick={() => fit(FRONT)}>XZ</button>
-        <button type="button" title="Side elevation (YZ)" style={buttonStyle} onClick={() => fit(SIDE)}>YZ</button>
+        <button type="button" title="Side elevation (YZ)" style={buttonStyle} disabled={drawing} onClick={() => fit(SIDE)}>YZ</button>
         <button type="button" title="Zoom in" style={buttonStyle} onClick={() => zoom(1.2)}>+</button>
         <button type="button" title="Zoom out" style={buttonStyle} onClick={() => zoom(1 / 1.2)}>−</button>
-        <span style={{ marginLeft: 'auto', fontSize: 11, color: '#a7bed3' }}>ORTHOGRAPHIC</span>
+        <span style={{ marginLeft: 'auto', fontSize: 11, color: '#a7bed3' }}>{drawing ? "CAD · XZ WORK PLANE" : "ORTHOGRAPHIC"}</span>
       </div>
+      {drawMode !== 'select' && <div style={{ ...toolbarStyle, minHeight: 32, color: '#f9d27d', fontSize: 11 }}>
+        {!drawing ? <span role="status">Direct drawing is supported on the 2D XZ plane only.</span> : <>
+          <strong>{drawMode === 'node' ? 'PLACE NODE' : drawAnchor ? 'BEAM END' : 'BEAM START'}</strong>
+          <span>{snap ? `X ${snap.point.coordinates[0].toPrecision(6)} · Z ${snap.point.coordinates[1].toPrecision(6)} · ${snap.source.toUpperCase()}` : 'Move cursor to locate point'}</span>
+          {drawAnchor && <label style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>Length
+            <input aria-label="Member length" inputMode="decimal" type="text" value={lengthText}
+              placeholder="type + Enter" onChange={event => setLengthText(event.target.value)}
+              style={{ width: 112, color:'#f9d27d',background:'#122332',border:'1px solid #59758a',borderRadius:3,padding:'4px 6px',fontSize:12 }}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {event.preventDefault();commitLength()}
+                if (event.key === 'Escape') {event.preventDefault();cancelDraw();canvasRef.current?.focus()}
+              }}
+            />
+          </label>}
+          <button type="button" style={buttonStyle} title="Cancel construction (Escape)" onClick={cancelDraw}>Cancel</button>
+        </>}
+      </div>}
       <div ref={bodyRef} style={{ flex: '1 1 auto', minHeight: 160, height: '100%', position: 'relative', overflow: 'hidden' }}>
         <canvas
           ref={canvasRef} aria-label="Interactive structural model"
@@ -508,6 +676,7 @@ export default function Viewport({
           onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
           onPointerCancel={() => { gesture.current = null; setDragging(false) }}
           onContextMenu={event => {
+            if (drawing) { event.preventDefault(); cancelDraw(); return }
             const rect = event.currentTarget.getBoundingClientRect()
             const layers = projectedDisplaced ? [projectedDisplaced, projected] : [projected]
             const hit = hitTest(layers, event.clientX - rect.left, event.clientY - rect.top, showNodes)
@@ -523,13 +692,14 @@ export default function Viewport({
           {!!supports?.length && <div><span style={{ color: COLORS.support }}>△</span> Restraints</div>}
           {!!loads?.length && <div><span style={{ color: COLORS.load }}>→</span> Applied forces (normalized)</div>}
           {selected && <div style={{ color: COLORS.selected }}>Selected {selected.kind}: {selected.name}</div>}
+          {drawing && drawMessage && <div role="status" style={{ color:'#f9d27d' }}>{drawMessage}</div>}
           {missingResults && <div role="status" style={{ color: '#ffbd71' }}>{scene.missing.length} node(s) lack results; incomplete deformed elements omitted.</div>}
           {!!scene.unsupported.length && <div role="status" style={{ color: '#ffbd71' }}>{scene.unsupported.length} element(s) missing valid render topology.</div>}
         </div>
       </div>
       <div style={{ ...toolbarStyle, minHeight: 23, fontSize: 11, borderTop: '1px solid #344b60', borderBottom: 0, justifyContent: 'space-between' }}>
         <span>{model.nodes.length} nodes · {model.elements.length} elements · {scene.geometry.edges.length} edges</span>
-        <span>Drag orbit · Shift-drag pan · Scroll zoom · Click select</span>
+        <span>{drawing ? "Click locate · Shift-drag pan · Scroll zoom · Esc cancel" : "Drag orbit · Shift-drag pan · Scroll zoom · Click select"}</span>
       </div>
     </section>
   )

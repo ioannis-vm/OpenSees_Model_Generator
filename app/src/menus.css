@@ -1,0 +1,169 @@
+/* Compact desktop command bar. Components are independent of the editor layout. */
+.studio-menubar {
+  position: relative;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  min-height: 30px;
+  padding: 2px 7px;
+  border-bottom: 1px solid #aab8c5;
+  color: #243747;
+  background: #e9edf1;
+  font-size: 12px;
+  user-select: none;
+}
+.studio-menu { position: relative; flex: 0 0 auto; }
+.studio-menubar .studio-menu-trigger {
+  background: transparent;
+  border: 1px solid transparent;
+  color: inherit;
+  border-radius: 2px;
+  padding: 4px 10px;
+  line-height: 17px;
+  font-weight: 500;
+}
+.studio-menubar .studio-menu-trigger:hover,
+.studio-menubar .studio-menu-trigger.is-open,
+.studio-menubar .studio-menu-trigger:focus-visible {
+  background: #d7e6f5;
+  border-color: #a2bcd3;
+}
+.studio-menu-popup {
+  position: absolute;
+  top: calc(100% + 1px);
+  left: 0;
+  min-width: 210px;
+  padding: 3px;
+  border: 1px solid #8999aa;
+  border-radius: 2px;
+  background: #f7f8fa;
+  box-shadow: 3px 5px 12px #16273740;
+  z-index: 31;
+}
+.studio-menu:last-child .studio-menu-popup {
+  left: auto;
+  right: 0;
+}
+.studio-menubar .studio-menu-command {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 16px minmax(max-content, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px 5px 3px;
+  background: transparent;
+  color: #243747;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  font-weight: 400;
+  text-align: left;
+  line-height: 16px;
+}
+.studio-menubar .studio-menu-command:hover:not(:disabled),
+.studio-menubar .studio-menu-command:focus-visible {
+  background: #d7e6f5;
+  border-color: #a2bcd3;
+  outline: none;
+}
+.studio-menubar .studio-menu-command:disabled {
+  opacity: 1;
+  color: #8a939c;
+  cursor: default;
+  background: transparent;
+  border-color: transparent;
+}
+.studio-menu-check { text-align: center; font-weight: 700; color: #17638e; }
+.studio-menu-shortcut { color: #6b7a87; margin-left: 18px; text-align: right; font-size: 11px; }
+.studio-menu-separator { height: 1px; background: #d3dbe3; margin: 3px 4px 3px 22px; }
+
+/* Native modal dialog provides keyboard focus containment and Escape cancellation. */
+.studio-dialog {
+  width: min(410px, calc(100vw - 30px));
+  padding: 0;
+  border: 1px solid #657b8e;
+  border-radius: 5px;
+  color: #243747;
+  background: #edf0f4;
+  box-shadow: 0 12px 40px #1a263e65;
+  font-size: 13px;
+}
+.studio-dialog::backdrop { background: #192a3c42; }
+.studio-dialog-form { margin: 0; }
+.studio-dialog-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #223e56;
+  color: #f5f8fb;
+  border-bottom: 1px solid #172e42;
+  padding: 7px 9px 7px 13px;
+}
+.studio-dialog-title h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.studio-dialog button.studio-dialog-close {
+  line-height: 20px;
+  border: 0;
+  color: #fff;
+  font-size: 19px;
+  padding: 0 7px;
+  background: transparent;
+  border-radius: 2px;
+}
+.studio-dialog button.studio-dialog-close:hover { background: #b53035; }
+.studio-dialog-body { display: grid; gap: 12px; padding: 17px 16px 12px; }
+.studio-dialog-group {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 13px 12px 11px;
+  gap: 11px;
+  border: 1px solid #b0bdca;
+  border-radius: 2px;
+}
+.studio-dialog-group legend { font-size: 12px; font-weight: 600; padding: 0 5px; }
+.studio-dialog-field { display: grid; grid-template-columns: 128px minmax(0, 1fr); align-items: center; gap: 8px; }
+.studio-dialog-field label { font-size: 12px; }
+.studio-dialog-field select, .studio-dialog-field input {
+  width: 100%;
+  min-width: 0;
+  height: 29px;
+  padding: 4px 6px;
+  background: #fff;
+  border: 1px solid #a9b9c7;
+  color: #243747;
+  border-radius: 2px;
+  font-size: 12px;
+}
+.studio-dialog-field select:disabled { background: #e4e8ed; color: #687886; }
+.studio-dialog-field select:focus, .studio-dialog-field input:focus { outline: 2px solid #6598c3; outline-offset: 1px; }
+.studio-dialog-note { margin: 0; font-size: 11px; color: #5d7182; line-height: 1.4; }
+.studio-dialog-error {
+  padding: 7px 9px;
+  color: #8c2929;
+  background: #fbedeb;
+  border: 1px solid #e5b6ad;
+  font-size: 12px;
+}
+.studio-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 11px 16px 13px;
+  border-top: 1px solid #c9d2da;
+}
+.studio-dialog-actions button {
+  min-width: 80px;
+  border: 1px solid #9bafbf;
+  border-radius: 3px;
+  padding: 5px 12px;
+  background: #f9fafc;
+  font-size: 12px;
+  color: #243747;
+}
+.studio-dialog-actions .studio-dialog-ok {
+  color: #fff;
+  background: #285f8d;
+  border-color: #204f76;
+}
+.studio-dialog-actions .studio-dialog-ok:hover { background: #204f76; }
+.studio-dialog-actions button:hover:not(.studio-dialog-ok) { background: #e0eaf4; }

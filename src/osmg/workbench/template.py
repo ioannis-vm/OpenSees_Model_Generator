@@ -115,19 +115,27 @@ function markers(p){
  return {type:"scatter3d",mode:"markers",name:"Nodes",x:p.map(p=>p[0]),y:p.map(p=>p[1]),z:p.map(p=>p[2]),customdata:S.node_ids.map(id=>["node",id]),marker:{size:S.node_ids.map(id=>selected&&selected.kind==="node"&&id===selected.id?9:4),color:S.node_ids.map(id=>selected&&selected.kind==="node"&&id===selected.id?"#6646db":"#234155")},hovertemplate:"Node %{customdata[1]}<extra></extra>"}
 }
 function render(){
- let traces=[],f=frame(),scale=Number($("scale").value),p=S.positions;
+ let traces=[],f=frame(),scale=Number($("scale").value),p=S.positions,dp=null;
  if($("faces").checked&&S.triangles.length)traces.push(mesh(p));
  if($("edges").checked&&S.edges.length)traces.push(line(p));
  if($("nodes").checked)traces.push(markers(p));
  if(selected&&selected.kind==="element"&&structuralIds.has(selected.id))traces.push(line(p,true));
  if($("deformed").checked&&complete(f)&&Number.isFinite(scale)&&scale>=0){
- let dp=p.map((pt,i)=>{let v=f.vectors[i];return [pt[0]+scale*v[0],pt[1]+(D.ndm===3?scale*v[1]:0),pt[2]+scale*v[D.ndm-1]]});
+ dp=p.map((pt,i)=>{let v=f.vectors[i];return [pt[0]+scale*v[0],pt[1]+(D.ndm===3?scale*v[1]:0),pt[2]+scale*v[D.ndm-1]]});
  if($("faces").checked&&S.triangles.length)traces.push(mesh(dp,true));
  if($("edges").checked&&S.edges.length)traces.push(line(dp,false,true));
  set("status","Deformation \u00d7"+scale+" · values in inspector are unscaled · step "+($("step").selectedIndex+1));
  }else set("status","Drag to rotate · scroll to zoom · select geometry or use the explorer");
- const axis=(x)=>({title:{text:x+" ("+D.lengthUnit+")"},backgroundcolor:"#edf2f6",showbackground:true,gridcolor:"#d4e0e8",zerolinecolor:"#b8cbd6"});
- let scene={xaxis:axis("X"),yaxis:axis("Y"),zaxis:axis("Z"),aspectmode:"data",uirevision:"model"};
+ const bounds=[[Infinity,-Infinity],[Infinity,-Infinity],[Infinity,-Infinity]];
+ for(const points of [p,dp||[]])for(const pt of points)for(let dim=0;dim<3;dim++){
+ bounds[dim][0]=Math.min(bounds[dim][0],pt[dim]);bounds[dim][1]=Math.max(bounds[dim][1],pt[dim]);
+ }
+ const maxSpan=Math.max(1e-12,...bounds.map(([lo,hi])=>Number.isFinite(lo)?hi-lo:1));
+ const axis=(x,dim)=>{let [lo,hi]=bounds[dim];if(!Number.isFinite(lo)){lo=-0.5;hi=0.5;}
+ let pad=Math.max((hi-lo)*0.18,maxSpan*0.025);
+ return {title:{text:x+" ("+D.lengthUnit+")"},range:[lo-pad,hi+pad],backgroundcolor:"#edf2f6",showbackground:true,gridcolor:"#d4e0e8",zerolinecolor:"#b8cbd6"};
+ };
+ let scene={xaxis:axis("X",0),yaxis:axis("Y",1),zaxis:axis("Z",2),aspectmode:"data",uirevision:"model"};
  if(activeCamera)scene.camera=activeCamera;
  else if(!initialized)scene.camera=D.ndm===2?{eye:{x:0,y:-2.5,z:0},projection:{type:"orthographic"}}:{eye:{x:1.8,y:1.8,z:1.5},projection:{type:"perspective"}};
  const layout={margin:{l:0,r:0,b:0,t:0},scene,paper_bgcolor:"#edf2f6",showlegend:false,uirevision:"workbench"};

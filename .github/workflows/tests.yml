@@ -27,3 +27,25 @@ jobs:
       - name: Type-check and build Studio
         working-directory: app
         run: npm run build
+      - name: Test model and drawing operations
+        working-directory: app
+        run: npm run test:model
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the local solver backend
+        run: python -m pip install ".[app]" openseespy==3.7.1.2 openseespylinux==3.7.1.2
+      - name: Install browser for Studio smoke test
+        working-directory: app
+        run: npx playwright install --with-deps chromium
+      - name: Verify Studio interactions against the native solver
+        run: |
+          python -m osmg.app --ui-directory app/dist > /tmp/osmg-studio.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8765/api/health; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8765/api/health
+          npm --prefix app run test:browser

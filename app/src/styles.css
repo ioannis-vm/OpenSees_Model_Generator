@@ -828,3 +828,67 @@ input[aria-invalid="true"] {
   background: #fff1ea !important;
   outline: 1px solid #bd675544;
 }
+.studio {
+  grid-template-rows: 68px 30px auto minmax(0, 1fr) 32px;
+}
+.workspace {
+  grid-template-rows: 40px 42px minmax(220px, 1.5fr) 30px minmax(140px, 1fr);
+}
+.draw-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--line);
+  background: #f7fafc;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.draw-toolbar label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  color: #587286;
+  font-size: 11px;
+}
+.draw-toolbar input[type="number"] {
+  width: 56px;
+  padding: 4px 5px;
+}
+.draw-toolbar select {
+  padding: 4px 5px;
+  max-width: 90px;
+}
+.draw-modes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.draw-modes > span {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: #718b9e;
+  margin-right: 4px;
+}
+.draw-modes button {
+  font-size: 11px;
+  padding: 5px 7px;
+}
+.draw-modes button[aria-pressed="true"] {
+  background: #dff1ed;
+  border-color: #a3ccc3;
+  color: #08766b;
+}
+.draw-note {
+  font-size: 11px;
+  color: #617b8c;
+}
+@media (max-width: 800px) {
+  .studio {
+    grid-template-rows: auto 30px auto auto auto;
+  }
+  .workspace {
+    grid-template-rows: 40px 42px 360px 30px minmax(0, 1fr);
+  }
+}

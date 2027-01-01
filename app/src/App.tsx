@@ -6,6 +6,8 @@ import {
   type MouseEvent,
 } from "react";
 import Viewport from "./Viewport";
+import MenuBar, { type MenuGroup } from "./MenuBar";
+import { LoadCaseDialog, AnalysisOptionsDialog } from "./StudioDialogs";
 import {
   type Project,
   type Page,
@@ -13,6 +15,8 @@ import {
   type Result,
   type Dimension,
   type Section,
+  type DrawPoint,
+  applyDrawing,
   makeExample,
   axes,
   dofLabels,
@@ -67,7 +71,7 @@ const Numeric = ({
     } else {
       const next = Number(draft);
       if (next !== value) onChange(next);
-      else setDraft(String(value));
+      setDraft(value === undefined ? "" : String(value));
     }
   }
   return (
@@ -194,6 +198,16 @@ export default function App() {
   const [running, setRunning] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [drawMode, setDrawMode] = useState<"select" | "node" | "beam">(
+    "select",
+  );
+  const [gridSpacing, setGridSpacing] = useState(0.5);
+  const [snapGrid, setSnapGrid] = useState(true);
+  const [snapEnds, setSnapEnds] = useState(true);
+  const [snapMid, setSnapMid] = useState(true);
+  const [ortho, setOrtho] = useState(false);
+  const [drawSection, setDrawSection] = useState("S1");
+  const [dialog, setDialog] = useState<"case" | "analysis" | null>(null);
   const [context, setContext] = useState<{
     selection: Selection;
     x: number;
@@ -201,7 +215,10 @@ export default function App() {
   } | null>(null);
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setContext(null);
+      if (e.key === "Escape") {
+        setContext(null);
+        setDrawMode("select");
+      }
     };
     const click = () => setContext(null);
     window.addEventListener("keydown", close);
@@ -223,6 +240,46 @@ export default function App() {
     sectionNames = project.sections.map((s) => s.name);
   const activeStep = result?.steps[step];
   const currentModel = result?.model || viewModel(project);
+  const isPlanar = project.dimensionality === "2D Frame";
+  const selectedDrawSection = sectionNames.includes(drawSection)
+    ? drawSection
+    : sectionNames[0] || "";
+  const activeDrawMode = isPlanar && !running ? drawMode : "select";
+  useEffect(() => {
+    if (!isPlanar) setDrawMode("select");
+  }, [isPlanar]);
+  function changeDrawMode(mode: "select" | "node" | "beam") {
+    if (mode !== "select" && (!isPlanar || running)) {
+      fail("Direct drawing is available only for 2D frames.");
+      return;
+    }
+    if (mode === "beam" && !selectedDrawSection) {
+      fail("Define an elastic section before drawing members.");
+      return;
+    }
+    setDrawMode(mode);
+    setError("");
+    setMessage(
+      mode === "node"
+        ? "Draw node · click a point in the XZ viewport"
+        : mode === "beam"
+          ? "Draw member · choose the start and end points"
+          : "Select objects",
+    );
+  }
+  function draw(start: DrawPoint, end?: DrawPoint) {
+    try {
+      const next = applyDrawing(project, start, end, selectedDrawSection);
+      if (next.project !== project) edit(next.project);
+      setSelection(next.selection);
+      setPage(next.selection.kind === "node" ? "nodes" : "members");
+      setMessage(next.message);
+      setError("");
+    } catch (e) {
+      fail(e);
+    }
+  }
+
   function edit(p: Project) {
     if (running) return;
     invalidNumeric.current = false;
@@ -298,7 +355,28 @@ export default function App() {
     setMessage("Load case selected");
     setError("");
   }
+  function newProject() {
+    if (
+      !window.confirm(
+        "Create a new model? Unsaved edits in the current model will be replaced.",
+      )
+    )
+      return;
+    const p = makeExample();
+    p.name = "Untitled model";
+    p.nodes = [];
+    p.beams = [];
+    p.supports = [];
+    p.cases = [{ name: "DEAD", loads: [] }];
+    edit(p);
+    setCaseName("DEAD");
+    setDrawMode("select");
+    setSelection(null);
+    setPage("nodes");
+    setMessage("New empty model");
+  }
   function reset() {
+    setDrawMode("select");
     const p = makeExample();
     edit(p);
     setCaseName("WIND");
@@ -327,6 +405,7 @@ export default function App() {
     setMessage("Model saved as JSON");
   }
   async function load(file: File | undefined) {
+    setDrawMode("select");
     if (!file) return;
     try {
       const p: unknown = JSON.parse(await file.text());
@@ -355,6 +434,7 @@ export default function App() {
         throw Error("Create at least one beam and its nodes before analysis.");
       if (!Number.isInteger(steps) || steps < 1 || steps > 100)
         throw Error("Choose 1–100 static load steps.");
+      setDrawMode("select");
       setRunning(true);
       const original = project;
       const response = await fetch("/api/analyze", {
@@ -947,6 +1027,201 @@ export default function App() {
       />
     );
   }
+  const menus: MenuGroup[] = [
+    {
+      label: "File",
+      groups: [
+        [
+          {
+            label: "New model…",
+            onClick: newProject,
+            disabled: running,
+            shortcut: "Ctrl+N",
+          },
+          {
+            label: "Open JSON…",
+            onClick: () => fileInput.current?.click(),
+            disabled: running,
+            shortcut: "Ctrl+O",
+          },
+          {
+            label: "Save JSON",
+            onClick: save,
+            disabled: running,
+            shortcut: "Ctrl+S",
+          },
+        ],
+        [{ label: "Load example", onClick: reset, disabled: running }],
+      ],
+    },
+    {
+      label: "Edit",
+      groups: [
+        [
+          {
+            label: "Edit selected object",
+            onClick: () => selection && editObject(selection),
+            disabled: !selection || running,
+          },
+          {
+            label: "Delete selected object",
+            onClick: () => selection && deleteObject(selection),
+            disabled: !selection || running,
+          },
+        ],
+      ],
+    },
+    {
+      label: "Select",
+      groups: [
+        [
+          {
+            label: "Select objects",
+            onClick: () => changeDrawMode("select"),
+            checked: activeDrawMode === "select",
+          },
+          {
+            label: "Clear selection",
+            onClick: () => setSelection(null),
+            disabled: !selection,
+          },
+        ],
+      ],
+    },
+    {
+      label: "Draw",
+      groups: [
+        [
+          {
+            label: "Draw node",
+            onClick: () => changeDrawMode("node"),
+            disabled: !isPlanar || running,
+            checked: activeDrawMode === "node",
+          },
+          {
+            label: "Draw member",
+            onClick: () => changeDrawMode("beam"),
+            disabled: !isPlanar || running,
+            checked: activeDrawMode === "beam",
+          },
+        ],
+        [
+          {
+            label: "Stop drawing",
+            onClick: () => changeDrawMode("select"),
+            disabled: activeDrawMode === "select",
+          },
+        ],
+      ],
+    },
+    {
+      label: "Define",
+      groups: [
+        [
+          {
+            label: "Load cases…",
+            onClick: () => setDialog("case"),
+            disabled: running,
+          },
+          { label: "Elastic sections", onClick: () => setPage("sections") },
+          { label: "Supports", onClick: () => setPage("supports") },
+        ],
+      ],
+    },
+    {
+      label: "Assign",
+      groups: [
+        [
+          {
+            label: "Fixed support to selected node",
+            onClick: () =>
+              selection?.kind === "node" && assignSupport(selection.name),
+            disabled: selection?.kind !== "node" || running,
+          },
+          {
+            label: "Nodal load to selected node",
+            onClick: () =>
+              selection?.kind === "node" && assignLoad(selection.name),
+            disabled: selection?.kind !== "node" || running,
+          },
+        ],
+      ],
+    },
+    {
+      label: "Analysis",
+      groups: [
+        [
+          {
+            label: "Analysis options…",
+            onClick: () => setDialog("analysis"),
+            disabled: running,
+          },
+          {
+            label: "Run analysis",
+            onClick: () => void analyze(),
+            disabled: running,
+            shortcut: "Ctrl+R",
+          },
+        ],
+        [
+          {
+            label: "Results",
+            onClick: () => setPage("results"),
+            disabled: !result,
+          },
+        ],
+      ],
+    },
+    {
+      label: "View",
+      groups: [
+        [
+          {
+            label: "Nodes",
+            onClick: () => setShowNodes((v) => !v),
+            checked: showNodes,
+          },
+          {
+            label: "Deformed shape",
+            onClick: () => setShowDeformed((v) => !v),
+            disabled: !result,
+            checked: showDeformed && !!result,
+          },
+        ],
+      ],
+    },
+    {
+      label: "Options",
+      groups: [
+        [
+          {
+            label: "Grid snap",
+            onClick: () => setSnapGrid((v) => !v),
+            checked: snapGrid,
+            disabled: !isPlanar,
+          },
+          {
+            label: "Endpoint snap",
+            onClick: () => setSnapEnds((v) => !v),
+            checked: snapEnds,
+            disabled: !isPlanar,
+          },
+          {
+            label: "Midpoint snap",
+            onClick: () => setSnapMid((v) => !v),
+            checked: snapMid,
+            disabled: !isPlanar,
+          },
+          {
+            label: "Orthogonal drawing",
+            onClick: () => setOrtho((v) => !v),
+            checked: ortho,
+            disabled: !isPlanar,
+          },
+        ],
+      ],
+    },
+  ];
   return (
     <div className="studio">
       <header className="top">
@@ -993,6 +1268,7 @@ export default function App() {
           </button>
         </div>
       </header>
+      <MenuBar menus={menus} />
       <div className="ribbon">
         <span className="ribbon-title">PROJECT</span>
         <label>
@@ -1140,6 +1416,97 @@ export default function App() {
               </label>
             </div>
           </div>
+          <div className="draw-toolbar" aria-label="Drawing tools">
+            <div className="draw-modes">
+              <span>DRAW</span>
+              <button
+                aria-pressed={activeDrawMode === "select"}
+                onClick={() => changeDrawMode("select")}
+              >
+                ↖ Select
+              </button>
+              <button
+                aria-pressed={activeDrawMode === "node"}
+                disabled={!isPlanar || running}
+                onClick={() => changeDrawMode("node")}
+              >
+                ⊙ Node
+              </button>
+              <button
+                aria-pressed={activeDrawMode === "beam"}
+                disabled={!isPlanar || running}
+                onClick={() => changeDrawMode("beam")}
+              >
+                ╱ Member
+              </button>
+            </div>
+            {isPlanar ? (
+              <>
+                <label>
+                  Grid{" "}
+                  <Numeric
+                    label="Drawing grid spacing"
+                    value={gridSpacing}
+                    onInvalid={numericError}
+                    onChange={(x) => {
+                      if (x <= 0) {
+                        numericError("Grid spacing must be positive.");
+                        return;
+                      }
+                      setGridSpacing(x);
+                      invalidNumeric.current = false;
+                    }}
+                  />
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={snapGrid}
+                    onChange={(e) => setSnapGrid(e.target.checked)}
+                  />{" "}
+                  Grid snap
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={snapEnds}
+                    onChange={(e) => setSnapEnds(e.target.checked)}
+                  />{" "}
+                  Ends
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={snapMid}
+                    onChange={(e) => setSnapMid(e.target.checked)}
+                  />{" "}
+                  Midpoints
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={ortho}
+                    onChange={(e) => setOrtho(e.target.checked)}
+                  />{" "}
+                  Ortho
+                </label>
+                <label>
+                  Section{" "}
+                  <Dropdown
+                    label="Drawing section"
+                    value={selectedDrawSection}
+                    options={sectionNames}
+                    onChange={setDrawSection}
+                  />
+                </label>
+              </>
+            ) : (
+              <span className="draw-note">
+                Direct drawing: 2D XZ only. Edit 3D model geometry in the
+                tables.
+              </span>
+            )}
+          </div>
           <section className="viewport">
             <Viewport
               model={currentModel}
@@ -1150,15 +1517,27 @@ export default function App() {
               onContextMenu={openContext}
               supports={project.supports}
               loads={activeCase?.loads}
-              showDeformed={showDeformed && !!result}
+              showDeformed={
+                showDeformed && !!result && activeDrawMode === "select"
+              }
               showNodes={showNodes}
+              draw={{
+                mode: activeDrawMode,
+                gridSpacing,
+                snapGrid,
+                snapEnds,
+                snapMid,
+                ortho,
+              }}
+              onDrawNode={(point) => draw(point)}
+              onDrawMember={(start, end) => draw(start, end)}
             />
           </section>
           <div className="view-status">
             <span>
               <i className="legend base" /> Undeformed
             </span>
-            {result && showDeformed && (
+            {result && showDeformed && activeDrawMode === "select" && (
               <span>
                 <i className="legend deform" /> Deformed · ×{scale}
               </span>
@@ -1302,6 +1681,45 @@ export default function App() {
             × Delete object
           </button>
         </div>
+      )}
+      {dialog === "case" && (
+        <LoadCaseDialog
+          cases={project.cases}
+          initialCaseName={activeCase?.name}
+          onCancel={() => setDialog(null)}
+          onCommit={({ originalName, name }) => {
+            if (originalName) {
+              const i = project.cases.findIndex((c) => c.name === originalName);
+              if (i >= 0) rename("cases", i, name);
+            } else {
+              edit({
+                ...project,
+                cases: [...project.cases, { name, loads: [] }],
+              });
+              setCaseName(name);
+            }
+            setDialog(null);
+            setPage("loads");
+          }}
+        />
+      )}
+      {dialog === "analysis" && (
+        <AnalysisOptionsDialog
+          cases={project.cases}
+          initialCaseName={activeCase?.name}
+          initialSteps={steps}
+          onCancel={() => setDialog(null)}
+          onCommit={({ caseName: nextCase, steps: nextSteps }) => {
+            if (nextCase !== caseName || nextSteps !== steps) {
+              setCaseName(nextCase);
+              setSteps(nextSteps);
+              setResult(null);
+              setStep(0);
+              setMessage("Analysis options updated");
+            }
+            setDialog(null);
+          }}
+        />
       )}
       {error && (
         <div className="error-banner" role="alert">
