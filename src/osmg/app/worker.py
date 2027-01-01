@@ -10,24 +10,30 @@ from uuid import uuid4
 
 import numpy as np
 
+from osmg.app.brick_responses import brick_point_responses
 from osmg.app.schemas import (
     AnalysisProvenance,
     AnalyzeRequest,
     AnalyzeResponse,
+    BrickPointResponse,
     MemberEndActions,
     ModelInput,
     RenderElement,
     RenderModel,
     RenderNode,
     ResultStep,
+    ShellPointResponse,
     analyze_input_sha256,
 )
+from osmg.app.shell_responses import shell_point_responses
 from osmg.core.common import NDF
 from osmg.model_objects.element import GenericElement, NativeDependency
 from osmg.preprocessing.builder import ModelBuilder
 
 if TYPE_CHECKING:
     import pandas as pd
+
+    from osmg.analysis.solver import Analysis
 
 
 class InvalidModelError(ValueError):
@@ -180,6 +186,51 @@ def _element_actions(
     return result
 
 
+def _point_tables(
+    analysis: Analysis, request: AnalyzeRequest, displacement: pd.DataFrame
+) -> dict[str, pd.DataFrame]:
+    names = (
+        ['shell_resultants', 'shell_deformations'] if request.shells else []
+    ) + (['brick_stresses', 'brick_strains'] if request.bricks else [])
+    tables = {name: analysis.recorders[name].get_data() for name in names}
+    if any(not table.index.equals(displacement.index) for table in tables.values()):
+        msg = 'Native integration-point load steps do not match nodal results.'
+        raise RuntimeError(msg)
+    return tables
+
+
+def _point_results(
+    tables: dict[str, pd.DataFrame],
+    row: int,
+    builder: ModelBuilder,
+    request: AnalyzeRequest,
+) -> tuple[dict[str, list[ShellPointResponse]], dict[str, list[BrickPointResponse]]]:
+    rows = {name: table.iloc[row] for name, table in tables.items()}
+
+    def values(table: str, uid: int) -> list[float]:
+        return rows[table].loc[uid].to_numpy(dtype=float).tolist()
+
+    shells = {}
+    for shell in request.shells:
+        uid = next(iter(builder.members[shell.name].elements))
+        shells[shell.name] = [
+            ShellPointResponse.model_validate(point)
+            for point in shell_point_responses(
+                values('shell_resultants', uid), values('shell_deformations', uid)
+            )
+        ]
+    bricks = {}
+    for brick in request.bricks:
+        uid = next(iter(builder.members[brick.name].elements))
+        bricks[brick.name] = [
+            BrickPointResponse.model_validate(point)
+            for point in brick_point_responses(
+                values('brick_stresses', uid), values('brick_strains', uid)
+            )
+        ]
+    return shells, bricks
+
+
 def solve(request: AnalyzeRequest, directory: Path) -> AnalyzeResponse:
     """Run the selected named static case with real OSMG/OpenSees recorders.
 
@@ -217,6 +268,9 @@ def solve(request: AnalyzeRequest, directory: Path) -> AnalyzeResponse:
                 settings=AnalysisSettings(disable_default_recorders=True),
                 record_frame_end_actions=bool(request.beams),
                 record_element_nodal_actions=bool(request.shells or request.bricks),
+                record_element_point_responses=bool(
+                    request.shells or request.bricks
+                ),
             )
         },
         results_directory=directory,
@@ -249,6 +303,7 @@ def solve(request: AnalyzeRequest, directory: Path) -> AnalyzeResponse:
         if not element_actions.index.equals(displacement.index):
             msg = 'Native element action load steps do not match nodal results.'
             raise RuntimeError(msg)
+    point_tables = _point_tables(analysis, request, displacement)
     expected_factors = np.arange(1, request.steps + 1) / request.steps
     if (
         len(displacement) != len(reaction)
@@ -285,28 +340,37 @@ def solve(request: AnalyzeRequest, directory: Path) -> AnalyzeResponse:
             for element in assembly.elements.values()
         ],
     )
-    steps = [
-        ResultStep(
-            label=f'Step {row + 1} (load factor {factor:.6g})',
-            displacements=_node_values(displacement, row, builder, dofs),
-            reactions=_node_values(reaction, row, builder, dofs),
-            member_forces=_member_forces(
-                member_forces, row, builder, {beam.name for beam in request.beams}
-            )
-            if member_forces is not None
-            else {},
-            element_nodal_actions=_element_actions(
-                element_actions,
-                row,
-                builder,
-                {elem.name for elem in [*request.shells, *request.bricks]},
-                dofs,
-            )
-            if element_actions is not None
-            else {},
+    steps = []
+    for row, factor in enumerate(expected_factors):
+        shell_points, brick_points = _point_results(
+            point_tables, row, builder, request
         )
-        for row, factor in enumerate(expected_factors)
-    ]
+        steps.append(
+            ResultStep(
+                label=f'Step {row + 1} (load factor {factor:.6g})',
+                displacements=_node_values(displacement, row, builder, dofs),
+                reactions=_node_values(reaction, row, builder, dofs),
+                member_forces=_member_forces(
+                    member_forces,
+                    row,
+                    builder,
+                    {beam.name for beam in request.beams},
+                )
+                if member_forces is not None
+                else {},
+                element_nodal_actions=_element_actions(
+                    element_actions,
+                    row,
+                    builder,
+                    {elem.name for elem in [*request.shells, *request.bricks]},
+                    dofs,
+                )
+                if element_actions is not None
+                else {},
+                shell_point_responses=shell_points,
+                brick_point_responses=brick_points,
+            )
+        )
     manifest = json.loads(outcome.manifest_path.read_text(encoding='utf-8'))
     provenance = AnalysisProvenance(
         run_id=run_id,

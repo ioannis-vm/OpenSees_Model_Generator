@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import pandas as pd
 
+from osmg.analysis.continuum_results import POINT_RECORDERS, native_point_recorders
 from osmg.analysis.frame_results import frame_end_actions, frame_local_force_recorder
 from osmg.analysis.recorders import ElementRecorder, NodeRecorder
 from osmg.analysis.solver import Analysis, AnalysisSettings
@@ -40,6 +41,8 @@ class StaticCaseOptions:
     # Optional native localForce recording for active supported frame elements.
     record_frame_end_actions: bool = False
     record_element_nodal_actions: bool = False
+    # Native integration-point responses also require the global forces recorder.
+    record_element_point_responses: bool = False
 
 
 @dataclass(frozen=True)
@@ -293,13 +296,21 @@ def _validate_recorder_names(
         ):
             msg = 'The recorder name frame_end_actions is reserved for native frame end actions.'
             raise ValueError(msg)
-    if options.record_element_nodal_actions:
+    if (
+        options.record_element_nodal_actions
+        or options.record_element_point_responses
+    ):
         reserved_files.add('element_nodal_actions')
         if any(
             request.name.casefold() == 'element_nodal_actions'
             for request in requests
         ):
             msg = 'The recorder name element_nodal_actions is reserved.'
+            raise ValueError(msg)
+    if options.record_element_point_responses:
+        reserved_files.update(POINT_RECORDERS)
+        if any(request.name.casefold() in POINT_RECORDERS for request in requests):
+            msg = 'Native integration-point recorder names are reserved.'
             raise ValueError(msg)
     if options.settings.log_file_name.casefold() in reserved_files:
         msg = 'The log file name conflicts with a manifest or recorder.'
@@ -328,6 +339,7 @@ def _validate_case(
         and options.settings.disable_default_recorders
         and not options.record_frame_end_actions
         and not options.record_element_nodal_actions
+        and not options.record_element_point_responses
     ):
         msg = 'Request at least one recorder when default recorders are disabled.'
         raise ValueError(msg)
@@ -469,7 +481,7 @@ def _validate_native_data(recorder: Recorder, num_steps: int) -> None:
             rtol=0.0,
         )
     ):
-        msg = 'Native element nodal actions lack one or more valid converged steps.'
+        msg = 'Native element response lacks one or more valid converged steps.'
         raise RuntimeError(msg)
 
 
@@ -501,6 +513,41 @@ def _recorder_info(recorder: Recorder, directory: Path) -> dict[str, object]:
     return info
 
 
+def _define_element_recorders(
+    analysis: Analysis,
+    model: Model,
+    settings: AnalysisSettings,
+    options: StaticCaseOptions,
+    *,
+    record_nodal_actions: bool,
+) -> None:
+    if options.record_frame_end_actions:
+        analysis.recorders['frame_end_actions'] = frame_local_force_recorder(
+            model, ignore_by_tag=settings.ignore_by_tag
+        )
+    if record_nodal_actions:
+        analysis.recorders['element_nodal_actions'] = _native_nodal_recorder(
+            model, settings
+        )
+    if options.record_element_point_responses:
+        # Evaluation of ShellMITC4's resisting forces refreshes its section
+        # states. Native recorder insertion order must preserve this dependency.
+        analysis.recorders.update(native_point_recorders(model, settings))
+
+
+def _validate_case_recorders(
+    analysis: Analysis,
+    options: StaticCaseOptions,
+) -> None:
+    for name, recorder in analysis.recorders.items():
+        if isinstance(recorder, NodeRecorder):
+            _validated_node_data(recorder)
+        elif name == 'frame_end_actions':
+            _validate_frame_data(recorder, options.num_steps)
+        elif name == 'element_nodal_actions' or name in POINT_RECORDERS:
+            _validate_native_data(recorder, options.num_steps)
+
+
 def _run_case(
     model: Model,
     load_case: StaticLoadCase,
@@ -525,14 +572,13 @@ def _run_case(
             number_of_significant_digits=12,
             output_time=True,
         )
-    if options.record_frame_end_actions:
-        analysis.recorders['frame_end_actions'] = frame_local_force_recorder(
-            model, ignore_by_tag=settings.ignore_by_tag
-        )
-    if options.record_element_nodal_actions:
-        analysis.recorders['element_nodal_actions'] = _native_nodal_recorder(
-            model, settings
-        )
+    record_nodal_actions = (
+        options.record_element_nodal_actions
+        or options.record_element_point_responses
+    )
+    _define_element_recorders(
+        analysis, model, settings, options, record_nodal_actions=record_nodal_actions
+    )
     manifest: dict[str, object] = {
         'schema_version': 1,
         'case_name': case.name,
@@ -551,7 +597,8 @@ def _run_case(
             'restrict_dof': settings.restrict_dof,
             'disable_default_recorders': settings.disable_default_recorders,
             'record_frame_end_actions': options.record_frame_end_actions,
-            'record_element_nodal_actions': options.record_element_nodal_actions,
+            'record_element_nodal_actions': record_nodal_actions,
+            'record_element_point_responses': options.record_element_point_responses,
             'test': ['EnergyIncr', 1e-8, 20, 3],
             'algorithm': 'KrylovNewton',
             'integrator': ['LoadControl', 1 / options.num_steps],
@@ -562,17 +609,7 @@ def _run_case(
     _write_manifest(case.manifest_path, manifest)
     try:
         analysis.run_static(load_case, num_steps=options.num_steps)
-        for recorder in analysis.recorders.values():
-            if isinstance(recorder, NodeRecorder):
-                _validated_node_data(recorder)
-        if options.record_frame_end_actions:
-            _validate_frame_data(
-                analysis.recorders['frame_end_actions'], options.num_steps
-            )
-        if options.record_element_nodal_actions:
-            _validate_native_data(
-                analysis.recorders['element_nodal_actions'], options.num_steps
-            )
+        _validate_case_recorders(analysis, options)
     except Exception as exc:  # noqa: BLE001
         # Failures belong to this case, not to the next independent domain.
         case.status = 'failed'

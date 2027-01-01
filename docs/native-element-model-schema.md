@@ -114,6 +114,12 @@ run provenance and named output values. At any recorded step:
   for a shell and [Fx, Fy, Fz] for a brick, in consistent force/moment units.
   These are element actions, not supports' reactions, stress tensors,
   averaged nodal stresses, membrane force per length or design capacities.
+- `shell_point_responses` and `brick_point_responses` contain native,
+  unaveraged one-based integration-point quantities as documented in
+  [continuum demands](native-continuum-demands.md). Shell section resultants
+  and generalized deformations use native local axes; brick stress and
+  engineering strain tensors use global Cartesian components. Separate
+  Results tables and exports label these correctly.
 
 Result verification checks actual named vectors, exact topology, full-load
 completion, native recorder width, finite values, run provenance and correct

@@ -30,6 +30,8 @@ MAX_LOADS = 10000
 MAX_STEPS = 100
 MAX_NODE_STEPS = 50000
 MAX_MEMBER_STEPS = 50000
+# Limit the number of scalar native continuum point responses per case.
+MAX_POINT_VALUES = 1_200_000
 MAX_MODES = 100
 MAX_SPECTRUM_ORDINATES = 2000
 MAX_MASS_ASSIGNMENTS = 10000
@@ -779,6 +781,10 @@ class AnalyzeRequest(ModelInput):
         ) * self.steps > MAX_MEMBER_STEPS:
             msg = f'Number of elements times steps exceeds {MAX_MEMBER_STEPS}.'
             raise ValueError(msg)
+        point_values = (64 * len(self.shells) + 96 * len(self.bricks)) * self.steps
+        if point_values > MAX_POINT_VALUES:
+            msg = f'Number of continuum integration-point values exceeds {MAX_POINT_VALUES}.'
+            raise ValueError(msg)
         return self
 
 
@@ -836,6 +842,31 @@ class MemberEndActions(JsonModel):
     j: dict[ForceComponent, FiniteFloat]
 
 
+class ShellPointResponse(JsonModel):
+    """Native ShellMITC4 local section resultants and generalized deformations.
+
+    One-based Gauss point; ordered resultants N11, N22, N12, M11, M22,
+    M12, Q13, Q23 and deformations epsilon11, epsilon22, gamma12,
+    kappa11, kappa22, 2*kappa12, gamma13, gamma23. Native signs.
+    """
+
+    point: int = Field(ge=1, le=4)
+    resultants: list[FiniteFloat] = Field(min_length=8, max_length=8)
+    deformations: list[FiniteFloat] = Field(min_length=8, max_length=8)
+
+
+class BrickPointResponse(JsonModel):
+    """Native stdBrick global stress and engineering strain at a Gauss point.
+
+    One-based integration point; ordered components xx, yy, zz, xy, yz, xz.
+    Shear strains are engineering gamma components, not tensor shear strains.
+    """
+
+    point: int = Field(ge=1, le=8)
+    stresses: list[FiniteFloat] = Field(min_length=6, max_length=6)
+    strains: list[FiniteFloat] = Field(min_length=6, max_length=6)
+
+
 class ResultStep(JsonModel):
     """Displacements and reactions from one converged analysis step."""
 
@@ -846,6 +877,12 @@ class ResultStep(JsonModel):
     # Global native resisting nodal actions, keyed by element and node names.
     # Six force/moment components per shell node, three force components per brick node.
     element_nodal_actions: dict[str, dict[str, list[FiniteFloat]]] = Field(
+        default_factory=dict
+    )
+    shell_point_responses: dict[str, list[ShellPointResponse]] = Field(
+        default_factory=dict
+    )
+    brick_point_responses: dict[str, list[BrickPointResponse]] = Field(
         default_factory=dict
     )
 

@@ -70,6 +70,9 @@ building recipes, property catalog, grid datums and batch edit APIs.
 [Native element models](docs/native-element-model-schema.md) describes
 ShellMITC4 and stdBrick definitions, structured mesh generation, supported
 independent static runs and verified connected-node global resisting actions.
+[Native continuum demands](docs/native-continuum-demands.md) documents verified
+shell integration-point section resultants/deformations and brick stress/strain
+vectors as exposed in Studio and direct APIs, including axes and units.
 [Retained-state sequences](docs/static-sequence.md) and
 [modal / response spectrum](docs/modal-response-spectrum.md) document
 the separate frame-only execution workflows. Unsupported analysis types

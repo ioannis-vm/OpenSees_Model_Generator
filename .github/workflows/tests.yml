@@ -65,6 +65,7 @@ jobs:
           npm --prefix app run test:native-mesh
           npm --prefix app run test:native-bulk
           npm --prefix app run test:native-diff
+          npm --prefix app run test:viewport-performance
       - name: Verify immutable model revision workflow
         run: |
           # A new server must not accidentally detect the preceding server's health

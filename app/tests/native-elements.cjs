@@ -94,6 +94,35 @@ function close(actual, expected) {
       const record=JSON.parse(await downloadText(page,page.getByRole("button",{name:"Analysis JSON",exact:true})));
       assert.equal(record.response.provenance.input_sha256,result.provenance.input_sha256);
       assert.deepEqual(record.response.steps.at(-1).element_nodal_actions,last.element_nodal_actions);
+      // Inspect actual native integration-point demands and export every raw component.
+      const responseMap=last[shell?"shell_point_responses":"brick_point_responses"];
+      const points=responseMap[native.name];
+      assert.equal(points.length,shell?4:8);
+      for (const [label,field,component,index,expected] of shell
+        ? [["Shell section resultants","resultants","N22",1,1],["Shell section deformations","deformations","eps22",1,0.0025]]
+        : [["Brick stresses","stresses","Szz",2,1],["Brick strains","strains","epszz",2,0.0005]]) {
+        await page.getByRole("button",{name:label,exact:true}).click();
+        const panel=page.getByLabel(label,{exact:true});
+        await panel.waitFor();
+        await panel.getByLabel("Selected element only",{exact:true}).check();
+        assert.equal(await panel.getByRole("button",{name:"Previous page",exact:true}).isEnabled(),false);
+        assert.equal(await panel.getByRole("button",{name:"Next page",exact:true}).isEnabled(),false);
+        assert.match(await panel.getByRole("status").innerText(),/CSV exports all/);
+        const pointRows=panel.locator("tbody tr");
+        assert.equal(await pointRows.count(),points.length);
+        for (const [i,point] of points.entries()) {
+          assert.equal(point.point,i+1);
+          close(point[field][index],expected);
+          const row=pointRows.nth(i);
+          assert.equal(Number(await row.locator("td").nth(1).innerText()),i+1);
+          close(Number(await row.locator("td").nth(index+2).innerText()),expected);
+        }
+        const pointCsv=await downloadText(page,page.getByRole("button",{name:"Export CSV",exact:true}));
+        assert.match(pointCsv,/"integration_point","convention","component","component_unit","value"/);
+        assert.ok(pointCsv.includes(`"${component}"`));
+        assert.equal(pointCsv.split("\r\n").filter(Boolean).length,1+points.length*(shell?8:6));
+        await panel.getByLabel("Selected element only",{exact:true}).uncheck();
+      }
       await page.getByRole("menuitem",{name:"Define",exact:true}).click();
       await page.getByRole("menuitem",{name:"Native elements…",exact:true}).click();
       const dialog=page.getByRole("dialog",{name:"Native elements"});

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeExample, type Result } from "../src/model";
 import { makeDocument } from "../src/projectDocument";
+import { pointPage } from "../src/pointResponses";
 import {
   resultCsv,
   serializeAnalysisRecord,
@@ -95,6 +96,12 @@ test("reject incorrect geometry, incomplete nodal or member data, and nonmatchin
   );
 });
 
+const shellPoints = () => Array.from({length:4},(_,i) => ({
+  point:i+1,resultants:Array.from({length:8},(_,j)=>i*8+j),deformations:Array(8).fill(0.001),
+}));
+const brickPoints = () => Array.from({length:8},(_,i) => ({
+  point:i+1,stresses:Array.from({length:6},(_,j)=>i*6+j),strains:Array(6).fill(0.001),
+}));
 test("native shell and brick actions validate exact element topology and complete global nodal vectors", () => {
   for (const solid of [false, true]) {
     const project = makeExample();
@@ -121,7 +128,8 @@ test("native shell and brick actions validate exact element topology and complet
     const result: Result = {
       case_name:"WIND",unit_system:project.units,
       model:{nodes:project.nodes,elements:[{name:"K",type:solid?"stdBrick":"ShellMITC4",nodes:names}]},
-      steps:[{label:"Step 1",displacements:structuredClone(vectors),reactions:structuredClone(vectors),member_forces:{},element_nodal_actions:{K:vectors}}],
+      steps:[{label:"Step 1",displacements:structuredClone(vectors),reactions:structuredClone(vectors),member_forces:{},element_nodal_actions:{K:vectors},
+        ...(solid ? {brick_point_responses:{K:brickPoints()}} : {shell_point_responses:{K:shellPoints()}})}],
     };
     validateAnalysisResponse(document,result);
     const csv = resultCsv(document,result,0,"element_nodal_actions");
@@ -129,6 +137,31 @@ test("native shell and brick actions validate exact element topology and complet
     assert.ok(csv.includes("Native global element nodal resisting"));
     assert.equal(csv.split("\r\n").filter(Boolean).length,names.length+1);
     assert.equal(JSON.parse(serializeAnalysisRecord(document,result)).response.steps[0].element_nodal_actions.K.P0.length,width);
+    for(const kind of solid ? ["brick_stresses", "brick_strains"] as const
+                            : ["shell_resultants", "shell_deformations"] as const) {
+      const demands = resultCsv(document,result,0,kind);
+      assert.match(demands,/"integration_point","convention","component","component_unit","value"/);
+      assert.equal(demands.split("\r\n").filter(Boolean).length,(solid ? 8*6 : 4*8)+1);
+      assert.match(demands,/unitless|force/);
+      assert.match(demands,solid ? /Sxz|gammaxz/ : /Q23|gamma23/);
+    }
+    const pointKey = solid ? "brick_point_responses" : "shell_point_responses";
+    const firstField = solid ? "stresses" : "resultants";
+    const pointMutations: ((r:Result)=>void)[] = [
+      r=>{delete r.steps[0][pointKey]},
+      r=>{r.steps[0][pointKey]!.K.pop()},
+      r=>{r.steps[0][pointKey]!.K[0].point=2},
+      r=>{r.steps[0][pointKey]!.K.reverse()},
+      r=>{Object.assign(r.steps[0][pointKey]!.K[0],{[firstField]:[1,2]})},
+      r=>{Object.assign(r.steps[0][pointKey]!.K[0],{[firstField]:Array(solid?6:8).fill(Infinity)})},
+      r=>{delete r.steps[0][pointKey]!.K},
+      r=>{Object.assign(r.steps[0][pointKey]!,{Extra:[]})},
+    ];
+    for(const mutate of pointMutations) {
+      const malformed=structuredClone(result);
+      mutate(malformed);
+      assert.throws(()=>validateAnalysisResponse(document,malformed),/native integration-point responses/);
+    }
     const mutations: ((r:Result)=>void)[] = [
       r=>{delete r.steps[0].element_nodal_actions},
       r=>{delete r.steps[0].element_nodal_actions!.K.P0},
@@ -166,7 +199,7 @@ test("mixed shell and frame results preserve separate native and local end actio
   const result: Result = {
     case_name:"WIND",unit_system:project.units,
     model:{nodes:project.nodes,elements:[{name:"S",type:"ShellMITC4",nodes:project.shells[0].nodes},{name:"B1",type:"elasticBeamColumn",nodes:["P0","P1"]}]},
-    steps:[{label:"Step 1",displacements:structuredClone(nodeMap),reactions:structuredClone(nodeMap),member_forces:{B1:{i:end,j:end}},element_nodal_actions:{S:nodeMap}}],
+    steps:[{label:"Step 1",displacements:structuredClone(nodeMap),reactions:structuredClone(nodeMap),member_forces:{B1:{i:end,j:end}},element_nodal_actions:{S:nodeMap},shell_point_responses:{S:shellPoints()}}],
   };
   validateAnalysisResponse(document,result);
   const missing = structuredClone(result);
@@ -177,4 +210,32 @@ test("mixed shell and frame results preserve separate native and local end actio
   assert.throws(()=>validateAnalysisResponse(document,mislabeled),/native element nodal actions/);
   assert.equal(resultCsv(document,result,0,"member_forces").split("\r\n").filter(Boolean).length,3);
   assert.equal(resultCsv(document,result,0,"element_nodal_actions").split("\r\n").filter(Boolean).length,5);
+});
+
+
+test("point display pages stay bounded and exact selection does not mutate full export rows", () => {
+  const rows = Array.from({length:16_000}, (_, i) => ({
+    element:"Brick"+Math.floor(i/8),point:i%8+1,values:Array(6).fill(i),
+  }));
+  const first = pointPage(rows,0);
+  assert.equal(first.rows.length,100);
+  assert.equal(first.first,1);
+  assert.equal(first.last,100);
+  assert.equal(first.totalPages,160);
+  const last = pointPage(rows,999);
+  assert.equal(last.page,159);
+  assert.equal(last.rows.length,100);
+  assert.equal(last.last,16_000);
+  const filtered = pointPage(rows,159,"Brick1");
+  assert.equal(filtered.page,0);
+  assert.equal(filtered.rows.length,8);
+  assert.ok(filtered.rows.every(r => r.element==="Brick1"));
+  assert.equal(filtered.count,8);
+  assert.equal(filtered.fullCount,16_000);
+  assert.equal(rows.length,16_000);
+  const missing = pointPage(rows,42,"not an element");
+  assert.equal(missing.page,0);
+  assert.equal(missing.first,0);
+  assert.equal(missing.last,0);
+  assert.equal(missing.rows.length,0);
 });

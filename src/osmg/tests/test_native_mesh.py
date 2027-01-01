@@ -99,6 +99,28 @@ def test_mesh_patch(
             n['coordinates'][2] / (2000 * (0.2 if shell else 1)), abs=1e-10
         )
     assert len(end.element_nodal_actions) == count_elements
+    if shell:
+        assert not end.brick_point_responses
+        assert set(end.shell_point_responses) == set(result.created_elements)
+        for points in end.shell_point_responses.values():
+            assert [point.point for point in points] == [1, 2, 3, 4]
+            for point in points:
+                assert point.resultants == pytest.approx(
+                    [0, 1, 0, 0, 0, 0, 0, 0], abs=1e-9
+                )
+                assert point.deformations == pytest.approx(
+                    [0, 1 / 400, 0, 0, 0, 0, 0, 0], abs=1e-10
+                )
+    else:
+        assert not end.shell_point_responses
+        assert set(end.brick_point_responses) == set(result.created_elements)
+        for points in end.brick_point_responses.values():
+            assert [point.point for point in points] == list(range(1, 9))
+            for point in points:
+                assert point.stresses == pytest.approx([0, 0, 1, 0, 0, 0], abs=1e-9)
+                assert point.strains == pytest.approx(
+                    [0, 0, 1 / 2000, 0, 0, 0], abs=1e-10
+                )
     assert all(
         sum(v[2] for v in action.values()) == pytest.approx(0, abs=1e-9)
         for action in end.element_nodal_actions.values()

@@ -20,7 +20,8 @@
     "test:native-elements": "node tests/native-elements.cjs",
     "test:native-mesh": "node tests/native-mesh.cjs",
     "test:native-bulk": "node tests/native-bulk.cjs",
-    "test:native-diff": "node tests/native-diff.cjs"
+    "test:native-diff": "node tests/native-diff.cjs",
+    "test:viewport-performance": "node tests/viewport-performance.cjs"
   },
   "dependencies": {
     "react": "^19.0.0",

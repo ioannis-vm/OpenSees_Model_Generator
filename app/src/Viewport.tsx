@@ -478,8 +478,10 @@ export default function Viewport({
   const drawing = drawMode !== 'select' && !!workPlane && !!drawSettings
   const bounds = useMemo(() => modelBounds(scene.positions), [scene.positions])
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const meshCanvasRef = useRef<{ canvas: HTMLCanvasElement; ratio: number } | null>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ width: 1, height: 1 })
+  const [deviceRatio, setDeviceRatio] = useState(() => window.devicePixelRatio || 1)
   const [camera, setCamera] = useState<Camera>(() => is2D ? FRONT : ISO)
   const [dragging, setDragging] = useState(false)
   const [drawAnchor, setDrawAnchor] = useState<DrawPoint | null>(null)
@@ -535,6 +537,19 @@ export default function Viewport({
     resize.observe(body)
     return () => resize.disconnect()
   }, [])
+  // A window can move between displays with different pixel densities.
+  // A CSS resize alone is not guaranteed; watch the current resolution too.
+  useEffect(() => {
+    const measureRatio = () => setDeviceRatio(window.devicePixelRatio || 1)
+    const query = window.matchMedia(`(resolution: ${deviceRatio}dppx)`)
+    query.addEventListener('change', measureRatio)
+    window.addEventListener('resize', measureRatio)
+    measureRatio()
+    return () => {
+      query.removeEventListener('change', measureRatio)
+      window.removeEventListener('resize', measureRatio)
+    }
+  }, [deviceRatio])
   useEffect(() => { fit(is2D ? FRONT : ISO) }, [is2D, fit])
   // Deliberately freeze the CAD work-plane bounds while constructing a model:
   // creating the first node or extending a member must not shift the drawing.
@@ -576,9 +591,12 @@ export default function Viewport({
 
 
   useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const ratio = Math.min(window.devicePixelRatio || 1, 2)
+    // Cache the expensive grid and geometry raster independently from
+    // selection, annotations and boundary conditions. Faces remain individually
+    // composited: merging translucent polygons would change mesh appearance.
+    const canvas = meshCanvasRef.current?.canvas ?? document.createElement('canvas')
+    const ratio = Math.min(deviceRatio, 2)
+    meshCanvasRef.current = { canvas, ratio }
     canvas.width = Math.round(size.width * ratio)
     canvas.height = Math.round(size.height * ratio)
     const ctx = canvas.getContext('2d')
@@ -586,7 +604,7 @@ export default function Viewport({
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     ctx.fillStyle = COLORS.background
     ctx.fillRect(0, 0, size.width, size.height)
-    if (drawing && draw && workPlane) drawModelGrid(ctx, planeTransform, size, draw.gridSpacing, planeGridLines(workPlane, referenceGrids))
+    if (drawing && draw?.gridSpacing !== undefined && workPlane) drawModelGrid(ctx, planeTransform, size, draw.gridSpacing, planeGridLines(workPlane, referenceGrids))
     else {
       // Screen-space guide outside CAD mode; the CAD grid is model-space.
       ctx.strokeStyle = COLORS.grid; ctx.lineWidth = 0.5; ctx.beginPath()
@@ -610,6 +628,21 @@ export default function Viewport({
       drawEdges(ctx, projectedDisplaced.edges, COLORS.displaced, 2.2)
       if (showNodes) drawNodes(ctx, projectedDisplaced.nodes, COLORS.displaced, 2.7)
     }
+  }, [size, deviceRatio, projected, projectedDisplaced, allProjected, inPlane, showNodes, drawing, draw?.gridSpacing, planeTransform, workPlane, referenceGrids])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    const mesh = meshCanvasRef.current
+    if (!canvas || !mesh) return
+    const { canvas: raster, ratio } = mesh
+    // Reset the drawing state as before, then copy the cached pixels exactly
+    // with an identity transform (including fractional CSS dimensions).
+    canvas.width = raster.width
+    canvas.height = raster.height
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.drawImage(raster, 0, 0)
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     if (selected) {
       for (const g of [projected, projectedDisplaced].filter(Boolean) as HitGeometry[]) {
         if (selected.kind === 'element') {
@@ -626,7 +659,7 @@ export default function Viewport({
       ctx.fillStyle = COLORS.text; ctx.font = '14px system-ui, sans-serif'; ctx.textAlign = 'center'
       ctx.fillText('Add nodes to begin modeling', size.width / 2, size.height / 2)
     }
-  }, [size, projected, projectedDisplaced, allProjected, inPlane, showNodes, selected, renderCamera, scene.positions, is2D, supports, loads, drawing, draw, planeTransform, workPlane, referenceGrids])
+  }, [size, deviceRatio, projected, projectedDisplaced, allProjected, inPlane, showNodes, selected, renderCamera, scene.positions, is2D, supports, loads, drawing, draw?.gridSpacing, planeTransform, workPlane, referenceGrids])
 
   // Native listener keeps browser scrolling out of the viewport on wheel.
   useEffect(() => {

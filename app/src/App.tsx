@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -9,6 +10,8 @@ import Viewport from "./Viewport";
 import NativeElementsDialog from "./NativeElementsDialog";
 import NativeMeshDialog from "./NativeMeshDialog";
 import NativeElementResults from "./NativeElementResults";
+import PointResponseResults from "./PointResponseResults";
+import { isPointKind, pointKinds, pointLabels, hasPointRows } from "./pointResponses";
 import { hasNativeElements, hasNativeProperties, nativeElementNodeReferences } from "./nativeModel";
 import shellExample from "../../examples/studio_shell.osmg.json";
 import solidExample from "../../examples/studio_solid.osmg.json";
@@ -470,18 +473,20 @@ export default function App() {
   const activePattern =
     patterns.find((p) => p.name === patternName) ?? patterns[0];
   const memberDialog = project.beams.find((b) => b.name === memberDialogName);
-  let appliedLoads: LoadAssignments | undefined;
-  try {
-    if (activeCase) appliedLoads = effectiveCaseLoads(project, activeCase);
-  } catch {
-    /* invalid draft: API validation reports at solve */
-  }
+  const appliedLoads = useMemo<LoadAssignments | undefined>(() => {
+    try {
+      return activeCase ? effectiveCaseLoads(project, activeCase) : undefined;
+    } catch {
+      /* invalid draft: API validation reports at solve */
+      return undefined;
+    }
+  }, [project, activeCase]);
   const ndm = axes(project.dimensionality).length,
     ndf = dofLabels(project.dimensionality).length;
   const nodeNames = project.nodes.map((n) => n.name),
     sectionNames = project.sections.map((s) => s.name);
   const activeStep = result?.steps[step];
-  const currentModel = result?.model || viewModel(project);
+  const currentModel = useMemo(() => result?.model || viewModel(project), [result?.model, project]);
   const isPlanar = project.dimensionality === "2D Frame";
   const isSolid = project.dimensionality === "3D Solid";
   const continuumModel = isSolid || hasNativeElements(project);
@@ -496,7 +501,7 @@ export default function App() {
     ? drawSection
     : sectionNames[0] || "";
   const activeDrawMode = !running ? drawMode : "select";
-  const drawSettings = {
+  const drawSettings = useMemo(() => ({
     mode: activeDrawMode,
     gridSpacing,
     snapGrid,
@@ -506,7 +511,7 @@ export default function App() {
     dimension: (isPlanar ? 2 : 3) as 2 | 3,
     plane: isPlanar ? ("XZ" as const) : workPlane,
     offset: isPlanar ? 0 : planeOffset,
-  };
+  }), [activeDrawMode, gridSpacing, snapGrid, snapEnds, snapMid, ortho, isPlanar, workPlane, planeOffset]);
   useEffect(() => {
     setDrawMode("select");
   }, [project.dimensionality]);
@@ -3271,7 +3276,8 @@ function ResultsTable({
     !!step.member_forces && Object.keys(step.member_forces).length > 0;
   const hasNative = !!step.element_nodal_actions && Object.keys(step.element_nodal_actions).length > 0;
   const activeKind =
-    (kind === "member_forces" && !hasMember) || (kind === "element_nodal_actions" && !hasNative) ? "displacements" : kind;
+    (kind === "member_forces" && !hasMember) || (kind === "element_nodal_actions" && !hasNative) ||
+    (isPointKind(kind) && !hasPointRows(step, kind)) ? "displacements" : kind;
   const selectedFrame = selected?.kind === "element" && project.beams.some(b=>b.name===selected.name);
   const components = forceComponents(project.dimensionality),
     heads =
@@ -3310,6 +3316,11 @@ function ResultsTable({
           disabled={!hasNative} onClick={()=>setKind("element_nodal_actions")}>
           Native element nodal actions
         </button>
+        {pointKinds.filter(k => hasPointRows(step,k)).map(k =>
+          <button key={k} className={activeKind === k ? "active" : ""} onClick={() => setKind(k)}>
+            {pointLabels[k]}
+          </button>
+        )}
         <span>{result.unit_system} · unscaled</span>
         <button
           className="result-export"
@@ -3334,7 +3345,9 @@ function ResultsTable({
         {result.case_name} · recorded step {stepIndex + 1} ·{" "}
         {resultConvention[activeKind]}
       </div>
-      {activeKind === "element_nodal_actions" ? (
+      {isPointKind(activeKind) ? (
+        <PointResponseResults result={result} step={step} kind={activeKind} selection={selected} onSelect={onSelect}/>
+      ) : activeKind === "element_nodal_actions" ? (
         <NativeElementResults project={project} result={result} step={step} selection={selected} onSelect={onSelect}/>
       ) : activeKind === "member_forces" ? (
         <Table heads={["Member", "End", ...components]}>
@@ -3446,7 +3459,7 @@ function Inspector({
         <span className="type-tag">{"section" in native ? "ShellMITC4" : "stdBrick"}</span>
         <dl><dt>Property</dt><dd>{"section" in native ? native.section : native.material}</dd>
           <dt>Ordered nodes</dt><dd>{native.nodes.join(", ")}</dd></dl>
-        {result?.steps[step]?.element_nodal_actions?.[native.name] && <p>Native global nodal resisting actions are available on the Results tab; not section stress or a frame diagram.</p>}
+        {result?.steps[step]?.element_nodal_actions?.[native.name] && <p>Native global nodal resisting actions and integration-point demands are available on the Results tab; not frame diagrams.</p>}
       </>;
     }
     const actions = result?.steps[step]?.member_forces?.[member.name];

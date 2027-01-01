@@ -93,6 +93,28 @@ def _check(data: dict[str, Any], result: dict[str, Any]) -> None:
     assert len(result['steps']) == 2
     for i, step in enumerate(result['steps'], 1):
         assert not step['member_forces']
+        if shell:
+            assert not step['brick_point_responses']
+            points = step['shell_point_responses']['Panel']
+            assert [point['point'] for point in points] == [1, 2, 3, 4]
+            for point in points:
+                assert point['resultants'] == pytest.approx(
+                    [0, i / 2, 0, 0, 0, 0, 0, 0], abs=1e-9
+                )
+                assert point['deformations'] == pytest.approx(
+                    [0, i / 2 / 400, 0, 0, 0, 0, 0, 0], abs=1e-10
+                )
+        else:
+            assert not step['shell_point_responses']
+            points = step['brick_point_responses']['Panel']
+            assert [point['point'] for point in points] == list(range(1, 9))
+            for point in points:
+                assert point['stresses'] == pytest.approx(
+                    [0, 0, i / 2, 0, 0, 0], abs=1e-9
+                )
+                assert point['strains'] == pytest.approx(
+                    [0, 0, i / 2 / 2000, 0, 0, 0], abs=1e-10
+                )
         actions = step['element_nodal_actions']['Panel']
         assert set(actions) == {node['name'] for node in data['nodes']}
         for node in data['nodes']:
@@ -112,6 +134,10 @@ def _check(data: dict[str, Any], result: dict[str, Any]) -> None:
             )
         assert sum(v[2] for v in actions.values()) == pytest.approx(0, abs=1e-10)
     assert result['provenance']['completed_steps'] == 2
+    assert (
+        result['provenance']['analysis_settings']['record_element_point_responses']
+        is True
+    )
 
 
 @pytest.mark.parametrize('kind', ['shell', 'brick'])
@@ -158,6 +184,10 @@ def test_native_mixed_frame_shell() -> None:
     step = response.json()['steps'][-1]
     assert set(step['member_forces']) == {'Beam'}
     assert set(step['element_nodal_actions']) == {'Panel'}
+    assert set(step['shell_point_responses']) == {'Panel'}
+    assert step['shell_point_responses']['Panel'][0]['resultants'][
+        1
+    ] == pytest.approx(1)
     assert step['displacements']['T'][2] == pytest.approx(0.01)
     assert step['reactions']['B'][2] == pytest.approx(-1)
 

@@ -97,12 +97,16 @@ export type MemberEndActions = {
   i: Partial<Record<EndActionComponent, number>>;
   j: Partial<Record<EndActionComponent, number>>;
 };
+export type ShellPointResponse = { point: number; resultants: number[]; deformations: number[] };
+export type BrickPointResponse = { point: number; stresses: number[]; strains: number[] };
 export type Step = {
   label: string | number;
   displacements: Record<string, number[]>;
   reactions: Record<string, number[]>;
   member_forces?: Record<string, MemberEndActions>;
   element_nodal_actions?: Record<string, Record<string, number[]>>;
+  shell_point_responses?: Record<string, ShellPointResponse[]>;
+  brick_point_responses?: Record<string, BrickPointResponse[]>;
 };
 export type AnalysisProvenance = {
   schema_version: 1;

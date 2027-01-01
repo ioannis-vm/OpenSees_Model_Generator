@@ -1,16 +1,15 @@
 # OSMG Studio development checkpoint (night of December 31)
 
-Latest local integration verification (January 1, 04:37 Pacific):
-**380 Python tests, 37 frontend model/drawing/result tests, thirteen real
-Chromium workflows** (static, independent batch, retained-state sequence,
-modal/SRSS, immutable history, named grid, building template, catalog,
-bulk frame modeling, native shell/solid, native structured mesh, native
-batch assignment and offline native revision diff), production build,
-Ruff check/format and spelling passed. The previous checkpoint
-(f867f84) passed all four GitHub Actions workflows, including the
-repaired version-store startup. Remote CI for this new checkpoint remains
-to be verified separately. All changes remain on the isolated workbench
-branch; main has not moved.
+Final local overnight integration verification (January 1, approximately
+06:37 Pacific): **401 Python tests, 38 frontend model/drawing/result tests,
+fourteen real Chromium workflows** (static, independent batch, retained-state
+sequence, modal/SRSS, immutable history, named grid, building template, catalog,
+bulk frame modeling, native shell/solid, native structured mesh, native batch
+assignment, offline native revision diff and viewport performance), production
+build, Ruff check/format and spelling passed. The previous published checkpoint
+(02d660f) passed all four GitHub Actions workflows. Remote CI for this final
+checkpoint is checked separately. All changes remain on the isolated
+workbench-foundation branch; main has not moved.
 
 The development target is a deadline-oriented structural analysis workbench
 with SAP2000-like modeling and demand-inspection behavior, using explicit
@@ -94,10 +93,27 @@ interfaces share the canonical validated model.
   reaction equilibrium and analytical axial deformation. Native CSV/JSON,
   atomic model editing, immutable revision compare-and-swap and revert,
   portable visual diff (4 shell perimeter and 12 brick edges) were tested.
-  Continuum integration-point stresses/resultants, generalized mixed-DOF
-  constraints, nonlinear/dynamic continuum workflows, and arbitrary native
-  element types are not yet exposed by Studio; the core remains extensible
-  through its declarative generic elements.
+  Native integration-point demands are now available at each converged
+  step: four local shell section resultant/deformation records and eight
+  global brick stress/engineering-strain records per element, verified
+  against native C++ source, analytical extension/shear/bending/twist
+  patches (including rotated shells and nonuniform fields), exact named
+  topology, and complete recorder rows. The result tables are paginated
+  with exact selected-element filtering; full-precision CSV/JSON always
+  includes every recorded point. Generalized mixed-DOF constraints,
+  nonlinear/dynamic continuum workflows, stress contours or extrapolation,
+  and arbitrary native element types are not yet exposed by Studio; the
+  core remains extensible through its declarative generic elements.
+- **Viewport performance:** cache the grid and undeformed/deformed mesh
+  raster separately from highlights and annotations. Memoized immutable
+  project/scene inputs avoid regenerating projections on selection.
+  In actual Chromium on a 405-node, 256-brick model, selecting a node
+  reduced base face fill operations from 1,536 to zero. Clearing selection
+  restored identical canvas pixels; camera changes correctly redraw all
+  1,536 faces. The cache is invalidated on scene/camera, resizes and
+  display pixel-density changes, while depth picking and support/load
+  edits remain functional. This is a measured draw-operation reduction
+  for a specific interaction, not a universal wall-clock speedup.
 
 ## Start the direct interface
 
@@ -122,7 +138,8 @@ See [headless Studio](headless-studio.md), [model revisions](project-revisions.m
 [section-force demands](frame-demand-results.md), [modal and SRSS workflow](modal-response-spectrum.md),
 [retained-state static sequences](static-sequence.md),
 [section catalog](section-catalog.md), [modeling productivity](modeling-productivity.md),
-and [native shell/solid models](native-element-model-schema.md). A versioned project can be solved
+and [native shell/solid models](native-element-model-schema.md), including
+[native integration-point demands](native-continuum-demands.md). A versioned project can be solved
 with independent case/step selections without changing its model fingerprint.
 The optional local Studio `--project-store PATH` shares the same transactional
 store with headless agents. No browser is required to create, validate, commit,
@@ -130,18 +147,14 @@ diff, revert, solve, or inspect a model by the direct interfaces.
 
 ## Remaining workflow priorities
 
-1. Extend the new shell/solid result workflow to explicit native
-   integration-point/section response quantities with labels, units, axes
-   and numerical benchmarks. Investigate the actual OpenSees primary source
-   response ordering before labeling, especially ShellMITC4 section
-   generalized resultants versus brick stresses/strains. Never call shell
-   nodal resisting actions stress, never average/extrapolate without a
-   separately verified method, and distinguish integration-point indices
-   from model node identities. Expose only validated data through the native
-   recorder, result schema, GUI result table and direct API/CLI.
-   Alternative independently useful slice: efficient all-member demands
-   and visual overlays, benchmark larger models, improve navigation and
-   inspection without changing solver behavior.
+1. Extend the verified raw shell/solid integration-point tables toward
+   explicit selected-element overlays and contour plots only with separate
+   verified interpolation/extrapolation conventions. Distinguish local
+   shell section resultants and global solid stress, never label raw
+   points as nodal or silently average at shared nodes.
+   Benchmark larger, realistic models; cached selection raster and
+   bounded point result tables are implemented, but camera motion and
+   larger model limits need future scale tests.
 2. Expand canvas window selection, persistent groups, richer template/story
    views, reusable named materials, and explicit offsets/releases/springs
    when supported by formulation-specific numerical verification.
@@ -155,3 +168,9 @@ diff, revert, solve, or inspect a model by the direct interfaces.
 6. Regression and performance verification using realistic but transparent
    examples. Keep unsupported operations explicit and ephemeral execution
    separate from model history.
+
+The Studio is still a work-in-progress application, not a production
+replacement for SAP2000 or ETABS. Keep the engineering core independent of
+the GUI, split the growing top-level application into composable modeling,
+analysis and result panels as the interaction contract settles, and validate
+representative real building workflows before relying on outputs in practice.

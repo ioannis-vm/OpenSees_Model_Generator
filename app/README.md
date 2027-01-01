@@ -289,8 +289,27 @@ materials. **Native structured mesh…** previews a rectangular mesh with
 shared nodes; exact unambiguous existing-node reuse is opt-in. The
 inspector and Results **Native element nodal actions** display real
 unscaled global element resisting actions, not extrapolated stresses.
+Separate **Shell section resultants/deformations** and **Brick stresses/strains**
+Results views display native integration-point values with exact component
+conventions and dimensional units, with bounded table pages and selected-element filtering.
+CSV or JSON exports all raw rows regardless of display filter.
+See [native continuum demands](../docs/native-continuum-demands.md).
 Independent static cases can be executed directly or in a batch from the
 same model-only JSON. See [native element models](../docs/native-element-model-schema.md)
 for mixed wall-frame and multi-brick examples, supported bounds and
 limitations. The portable visual revision comparison draws exact native
 element edges as well as frame connectivity.
+
+
+### Viewport performance
+
+The viewport caches grid and mesh pixels independently of selection highlights
+and annotations; projection inputs are memoized against immutable model/result
+identities. Camera, geometry, deformation, grid, resize and pixel-density
+changes still invalidate the appropriate cache. The actual Chromium
+`test:viewport-performance` regression uses a 405-node, 256-brick mesh:
+selecting a node performs no base mesh face fills (1,536 before caching),
+deselecting restores identical pixels, and changing camera redraws the faces.
+The test also exercises resize, display density, depth picking and actual model
+annotation edits. This checks operation counts and visual behavior, not a
+general speed or maximum-model-size claim.

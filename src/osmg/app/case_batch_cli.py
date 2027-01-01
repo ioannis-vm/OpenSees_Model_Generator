@@ -21,6 +21,7 @@ from osmg.app.schemas import (
     MAX_CASES,
     MAX_MEMBER_STEPS,
     MAX_NODE_STEPS,
+    MAX_POINT_VALUES,
     MAX_STEPS,
     AnalyzeRequest,
     AnalyzeResponse,
@@ -37,8 +38,25 @@ MAX_JOBS = 2
 # limits. Larger campaigns can be split into separately identifiable batches.
 MAX_BATCH_NODE_STEPS = MAX_JOBS * MAX_NODE_STEPS
 MAX_BATCH_MEMBER_STEPS = MAX_JOBS * MAX_MEMBER_STEPS
+MAX_BATCH_POINT_VALUES = MAX_JOBS * MAX_POINT_VALUES
 BATCH_FORMAT = 'osmg-studio-case-batch'
 BATCH_VERSION = 1
+
+
+def _validate_batch_size(document: dict[str, Any], total_steps: int) -> None:
+    if len(document['nodes']) * total_steps > MAX_BATCH_NODE_STEPS:
+        msg = (
+            f'Batch exceeds {MAX_BATCH_NODE_STEPS} node-steps; split the case list.'
+        )
+        raise ValueError(msg)
+    element_count = sum(len(document[key]) for key in ('beams', 'shells', 'bricks'))
+    if element_count * total_steps > MAX_BATCH_MEMBER_STEPS:
+        msg = f'Batch exceeds {MAX_BATCH_MEMBER_STEPS} element-steps; split the case list.'
+        raise ValueError(msg)
+    point_values = 64 * len(document['shells']) + 96 * len(document['bricks'])
+    if point_values * total_steps > MAX_BATCH_POINT_VALUES:
+        msg = f'Batch exceeds {MAX_BATCH_POINT_VALUES} continuum point values; split the case list.'
+        raise ValueError(msg)
 
 
 def _requests(
@@ -70,15 +88,7 @@ def _requests(
         if name not in known:
             msg = f'Unknown analysis case: {name!r}.'
             raise ValueError(msg)
-    if len(document['nodes']) * len(selected) * steps > MAX_BATCH_NODE_STEPS:
-        msg = (
-            f'Batch exceeds {MAX_BATCH_NODE_STEPS} node-steps; split the case list.'
-        )
-        raise ValueError(msg)
-    element_count = sum(len(document[key]) for key in ('beams', 'shells', 'bricks'))
-    if element_count * len(selected) * steps > MAX_BATCH_MEMBER_STEPS:
-        msg = f'Batch exceeds {MAX_BATCH_MEMBER_STEPS} element-steps; split the case list.'
-        raise ValueError(msg)
+    _validate_batch_size(document, len(selected) * steps)
     # Check every requested input before launching any solver. The complete
     # model (all patterns/cases/definitions) is shared by content, not by
     # OpenSees state; only the selected execution case changes.

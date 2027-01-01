@@ -7,13 +7,15 @@ import {
   loadLabels,
 } from "./model";
 import { type ProjectDocument } from "./projectDocument";
+import { type PointKind, isPointKind, pointComponents, pointConventions, pointRows } from "./pointResponses";
 
-export type ResultKind = "displacements" | "reactions" | "member_forces" | "element_nodal_actions";
+export type ResultKind = "displacements" | "reactions" | "member_forces" | "element_nodal_actions" | PointKind;
 export const forceComponents = (dimension: Dimension): EndActionComponent[] =>
   dimension === "2D Frame"
     ? ["Fx", "Fy", "Mz"]
     : ["Fx", "Fy", "Fz", "Mx", "My", "Mz"];
 export const resultConvention = {
+  ...pointConventions,
   displacements: "Global nodal translations and rotations; unscaled",
   reactions: "Global nodal reactions; native resisting sign",
   element_nodal_actions: "Native global element nodal resisting forces and moments; NOT stress, section forces, or nodal reactions",
@@ -118,6 +120,25 @@ export function validateAnalysisResponse(
         throw Error("Analysis response has missing, unexpected or invalid native element nodal actions.");
       }
     }
+    // Both native response vectors are required for every matching continuum
+    // element; native point numbering and completeness are validated before display.
+    for (const [data, type, count, width, fields] of [
+      [step.shell_point_responses, "ShellMITC4", 4, 8, ["resultants", "deformations"]],
+      [step.brick_point_responses, "stdBrick", 8, 6, ["stresses", "strains"]],
+    ] as const) {
+      const names = [...expectedNative].filter(([, e]) => e.type === type).map(([name]) => name);
+      if (data === undefined && names.length === 0) continue;
+      if (!validMap(data) || !exactKeys(data, names) || names.some(name => {
+        const points = data[name];
+        return !Array.isArray(points) || points.length !== count ||
+          points.some((p, index) => !validMap(p) || p.point !== index + 1 ||
+            fields.some(field => {
+              const v = (p as Record<string, unknown>)[field];
+              return !Array.isArray(v) || v.length !== width ||
+                v.some(x => typeof x !== "number" || !Number.isFinite(x));
+            }));
+      })) throw Error("Analysis response has missing, unexpected or invalid native integration-point responses.");
+    }
     if ((step.member_forces && Object.keys(step.member_forces).length) || (expectedNative.size && expectedBeams.size)) {
       const keys = forceComponents(project.dimensionality);
       if (
@@ -200,6 +221,17 @@ export function resultCsv(
   validateAnalysisResponse(document, result);
   const step = result.steps[index];
   if (!step) throw Error("Requested recorded step does not exist.");
+  if (isPointKind(kind)) {
+    const rows = pointRows(step, kind);
+    if (!rows.length) throw Error("No native integration-point responses were recorded at this step.");
+    const header = ["run_id","input_sha256","case_name","recorded_step","step_label","unit_system",
+      "result_type","object_name","integration_point","convention","component","component_unit","value"];
+    const prefix = [result.provenance?.run_id ?? "",result.provenance?.input_sha256 ?? "",
+      result.case_name,index+1,String(step.label),result.unit_system,kind];
+    const body = rows.flatMap(row => pointComponents[kind].map((c,i) =>
+      [...prefix,row.element,row.point,resultConvention[kind],c.name,c.unit,row.values[i]]));
+    return [header,...body].map(row => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+  }
   const components =
     kind === "member_forces"
       ? forceComponents(document.project.dimensionality)

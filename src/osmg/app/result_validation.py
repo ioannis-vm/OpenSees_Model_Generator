@@ -104,3 +104,17 @@ def _verify_named_vectors(request: AnalyzeRequest, result: AnalyzeResponse) -> N
                 len(values) != ndf for values in actions.values()
             ):
                 raise ValueError(msg)
+        if (
+            set(step.shell_point_responses) != {item.name for item in request.shells}
+            or set(step.brick_point_responses)
+            != {item.name for item in request.bricks}
+            or any(
+                [point.point for point in points] != list(range(1, 5))
+                for points in step.shell_point_responses.values()
+            )
+            or any(
+                [point.point for point in points] != list(range(1, 9))
+                for points in step.brick_point_responses.values()
+            )
+        ):
+            raise ValueError(msg)

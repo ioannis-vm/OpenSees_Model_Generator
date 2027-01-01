@@ -113,3 +113,26 @@ def test_native_element_batch_and_result_identity(kind: str) -> None:
     bad['steps'][0]['element_nodal_actions']['Panel'].pop('N0')
     with pytest.raises(ValueError, match='named response vectors'):
         verify_complete_result(actual_request, AnalyzeResponse.model_validate(bad))
+
+    field = 'shell_point_responses' if kind == 'shell' else 'brick_point_responses'
+    quantity = 'resultants' if kind == 'shell' else 'stresses'
+    for p1, p2 in zip(
+        first_step[field]['Panel'], second_step[field]['Panel'], strict=True
+    ):
+        assert p1['point'] == p2['point']
+        assert p1[quantity] == pytest.approx(
+            [-value for value in p2[quantity]], abs=1e-10
+        )
+    for invalid in ('missing', 'reordered', 'wrong element'):
+        bad = deepcopy(first['result'])
+        points = bad['steps'][0][field]
+        if invalid == 'missing':
+            points.clear()
+        elif invalid == 'reordered':
+            points['Panel'].reverse()
+        else:
+            points['Bad name'] = points.pop('Panel')
+        with pytest.raises(ValueError, match='named response vectors'):
+            verify_complete_result(
+                actual_request, AnalyzeResponse.model_validate(bad)
+            )
