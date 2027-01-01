@@ -6,6 +6,8 @@ import {
   type MouseEvent,
 } from "react";
 import Viewport from "./Viewport";
+import VersionHistory from "./VersionHistory";
+import { type RevisionInfo, type ProjectSnapshot } from "./projectStore";
 import { resolveWorkPlane, isOnWorkPlane, type WorkPlaneName } from "./drawing";
 import {
   type DocumentHistory,
@@ -22,7 +24,11 @@ import {
   undoDocument,
 } from "./projectDocument";
 import MenuBar, { type MenuGroup } from "./MenuBar";
-import { LoadCaseDialog, AnalysisOptionsDialog } from "./StudioDialogs";
+import {
+  LoadCaseDialog,
+  AnalysisOptionsDialog,
+  LoadCombinationDialog,
+} from "./StudioDialogs";
 import {
   type ResultKind,
   forceComponents,
@@ -40,6 +46,8 @@ import {
   type Section,
   type DrawPoint,
   type MemberLoad,
+  renameLoadCase,
+  deleteLoadCase,
   applyDrawing,
   makeExample,
   axes,
@@ -58,6 +66,7 @@ const labels: Record<Page, string> = {
   members: "Members",
   supports: "Supports",
   loads: "Load cases",
+  combinations: "Load combinations",
   results: "Results",
 };
 const glyphs: Record<Page, string> = {
@@ -66,6 +75,7 @@ const glyphs: Record<Page, string> = {
   members: "╱",
   supports: "△",
   loads: "↓",
+  combinations: "⊕",
   results: "≋",
 };
 const fmt = (x: number | undefined) =>
@@ -235,6 +245,9 @@ const updateAt = <T,>(a: T[], i: number, v: T) =>
 const removeAt = <T,>(a: T[], i: number) => a.filter((_, j) => i !== j);
 
 export default function App() {
+  const [attachedProject, setAttachedProject] = useState<RevisionInfo | null>(
+    null,
+  );
   const [history, setHistory] = useState<DocumentHistory>(() =>
     createDocumentHistory(makeDocument(makeExample())),
   );
@@ -267,7 +280,10 @@ export default function App() {
   const [snapMid, setSnapMid] = useState(true);
   const [ortho, setOrtho] = useState(false);
   const [drawSection, setDrawSection] = useState("S1");
-  const [dialog, setDialog] = useState<"case" | "analysis" | null>(null);
+  const [dialog, setDialog] = useState<
+    "case" | "analysis" | "combination" | "versions" | null
+  >(null);
+  const [combinationName, setCombinationName] = useState<string | undefined>();
   const [context, setContext] = useState<{
     selection: Selection;
     x: number;
@@ -337,12 +353,40 @@ export default function App() {
   }
   function replaceDocument(doc: ProjectDocument, message: string) {
     updateHistory(createDocumentHistory(doc));
+    setAttachedProject(null);
     invalidate();
     setSelection(null);
     setDrawMode("select");
     setContext(null);
     setPage("nodes");
     setMessage(message);
+  }
+  function revisionMetadata(snapshot: ProjectSnapshot): RevisionInfo {
+    const { document: _, ...metadata } = snapshot;
+    return metadata;
+  }
+  function committedSnapshot(snapshot: ProjectSnapshot) {
+    setAttachedProject(revisionMetadata(snapshot));
+    updateHistory(markSaved(historyRef.current));
+    setError("");
+    setMessage("Model revision " + snapshot.revision + " committed locally");
+  }
+  function openSnapshot(snapshot: ProjectSnapshot, confirmed = false): boolean {
+    const decoded = parseProjectFile(JSON.stringify(snapshot.document));
+    if (
+      !confirmed &&
+      !confirmReplacement("Open stored model revision " + snapshot.revision)
+    )
+      return false;
+    replaceDocument(
+      makeDocument(
+        decoded.document.project,
+        historyRef.current.present.analysis,
+      ),
+      "Opened stored model revision " + snapshot.revision,
+    );
+    setAttachedProject(revisionMetadata(snapshot));
+    return true;
   }
   function confirmReplacement(action: string) {
     return (
@@ -498,7 +542,7 @@ export default function App() {
       if (selection?.kind === "element" && selection.name === old)
         setSelection({ kind: "element", name });
     } else {
-      p.cases = project.cases.map((c, j) => (j === i ? { ...c, name } : c));
+      p = renameLoadCase(project, old, name);
     }
     edit(
       p,
@@ -616,6 +660,10 @@ export default function App() {
     setResult(null);
     try {
       validateProject(project);
+      if (!activeCase)
+        throw Error(
+          "Define and select a static load case before running analysis.",
+        );
       if (!project.nodes.length || !project.beams.length)
         throw Error("Create at least one beam and its nodes before analysis.");
       if (!Number.isInteger(steps) || steps < 1 || steps > 100)
@@ -729,7 +777,10 @@ export default function App() {
     setPage("supports");
   }
   function assignLoad(node: string) {
-    if (!activeCase) return;
+    if (!activeCase) {
+      fail("Define a load case before assigning loads.");
+      return;
+    }
     if (!activeCase.loads.some((l) => l.node === node))
       edit({
         ...project,
@@ -741,7 +792,10 @@ export default function App() {
     setPage("loads");
   }
   function addMemberLoad(member?: string) {
-    if (!activeCase) return;
+    if (!activeCase) {
+      fail("Define a load case before assigning distributed loads.");
+      return;
+    }
     const target =
       member ??
       (selection?.kind === "element" ? selection.name : project.beams[0]?.name);
@@ -907,6 +961,7 @@ export default function App() {
     members: project.beams.length,
     supports: project.supports.length,
     loads: project.cases.length,
+    combinations: project.combinations?.length ?? 0,
     results: result?.steps.length || 0,
   };
   const action =
@@ -920,7 +975,12 @@ export default function App() {
             ? addSupport
             : page === "loads"
               ? addLoad
-              : undefined;
+              : page === "combinations" && project.cases.length
+                ? () => {
+                    setCombinationName(undefined);
+                    setDialog("combination");
+                  }
+                : undefined;
 
   function renderEditor() {
     if (page === "nodes")
@@ -1148,6 +1208,15 @@ export default function App() {
               + New case
             </button>
           </div>
+          {!activeCase && (
+            <div className="empty">
+              <strong>No load cases defined</strong>
+              <p>
+                Create a named static case before assigning loads or running
+                analysis.
+              </p>
+            </div>
+          )}
           {activeCase && (
             <>
               <div className="case-name">
@@ -1159,10 +1228,13 @@ export default function App() {
                 />
                 <button
                   className="danger"
-                  disabled={project.cases.length === 1}
                   onClick={() => {
-                    const cases = removeAt(project.cases, caseIndex);
-                    edit({ ...project, cases }, { caseName: cases[0].name });
+                    try {
+                      const next = deleteLoadCase(project, activeCase.name);
+                      edit(next, { caseName: next.cases[0]?.name ?? "" });
+                    } catch (e) {
+                      fail(e);
+                    }
                   }}
                 >
                   Delete case
@@ -1318,6 +1390,55 @@ export default function App() {
           )}
         </>
       );
+    if (page === "combinations")
+      return (
+        <>
+          <p className="table-note">
+            Project-specific factor definitions only. No design code factors are
+            assumed. Evaluate combinations through the headless workflow; the
+            browser runs individual named cases.
+          </p>
+          <Table heads={["Combination", "Explicit case factors", ""]}>
+            {(project.combinations ?? []).map((c) => (
+              <tr key={c.name}>
+                <td>{c.name}</td>
+                <td>
+                  {Object.entries(c.factors)
+                    .map(([name, factor]) => factor + " × " + name)
+                    .join("  +  ")}
+                </td>
+                <td>
+                  <div className="combo-actions">
+                    <button
+                      aria-label={"Edit combination " + c.name}
+                      onClick={() => {
+                        setCombinationName(c.name);
+                        setDialog("combination");
+                      }}
+                    >
+                      Edit
+                    </button>
+                    <Delete
+                      label={"combination " + c.name}
+                      action={() =>
+                        edit({
+                          ...project,
+                          combinations: (project.combinations ?? []).filter(
+                            (v) => v.name !== c.name,
+                          ),
+                        })
+                      }
+                    />
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </Table>
+          {!project.combinations?.length && (
+            <div className="empty">No combinations defined yet.</div>
+          )}
+        </>
+      );
     if (!activeStep)
       return (
         <div className="empty">
@@ -1366,6 +1487,13 @@ export default function App() {
           },
         ],
         [{ label: "Load example", onClick: reset, disabled: running }],
+        [
+          {
+            label: "Version history…",
+            onClick: () => setDialog("versions"),
+            disabled: running,
+          },
+        ],
         [
           {
             label: "Export analysis record JSON",
@@ -1458,6 +1586,15 @@ export default function App() {
             onClick: () => setDialog("case"),
             disabled: running,
           },
+          {
+            label: "Load combinations…",
+            onClick: () => {
+              setPage("combinations");
+              setCombinationName(undefined);
+              setDialog("combination");
+            },
+            disabled: running || !project.cases.length,
+          },
           { label: "Elastic sections", onClick: () => setPage("sections") },
           { label: "Supports", onClick: () => setPage("supports") },
         ],
@@ -1500,7 +1637,8 @@ export default function App() {
           {
             label: "Run analysis",
             onClick: () => void analyze(),
-            disabled: running,
+            disabled: running || !activeCase,
+            title: !activeCase ? "Define a static load case first" : undefined,
             shortcut: "Ctrl+R",
           },
         ],
@@ -1587,6 +1725,12 @@ export default function App() {
             >
               {dirty ? "● Unsaved changes" : "No unsaved changes"}
             </span>
+            {attachedProject && (
+              <span className="dirty-state" title={attachedProject.fingerprint}>
+                {" "}
+                · {attachedProject.project_id} r{attachedProject.revision}
+              </span>
+            )}
           </span>
         </div>
         <div className="top-actions">
@@ -1624,10 +1768,14 @@ export default function App() {
           <button onClick={save} disabled={running}>
             Save JSON
           </button>
+          <button onClick={() => setDialog("versions")} disabled={running}>
+            Versions
+          </button>
           <button
             className="primary"
             onClick={() => void analyze()}
-            disabled={running}
+            disabled={running || !activeCase}
+            title={!activeCase ? "Define a static load case first" : undefined}
           >
             {running ? "Solving…" : "▶ Run analysis"}
           </button>
@@ -1703,7 +1851,9 @@ export default function App() {
           />
         </label>
         <span className="ribbon-info">
-          Linear elastic static · consistent units
+          {activeCase
+            ? "Linear elastic static · consistent units"
+            : "Define a static load case to run analysis"}
         </span>
       </div>
       <div className="layout">
@@ -2122,6 +2272,35 @@ export default function App() {
             }
             setDialog(null);
           }}
+        />
+      )}
+      {dialog === "combination" && (
+        <LoadCombinationDialog
+          cases={project.cases}
+          combinations={project.combinations ?? []}
+          initialName={combinationName}
+          onCancel={() => setDialog(null)}
+          onCommit={({ originalName, name, factors }) => {
+            const combination = { name, factors };
+            const combinations = originalName
+              ? (project.combinations ?? []).map((c) =>
+                  c.name === originalName ? combination : c,
+                )
+              : [...(project.combinations ?? []), combination];
+            edit({ ...project, combinations });
+            setDialog(null);
+            setPage("combinations");
+          }}
+        />
+      )}
+      {dialog === "versions" && (
+        <VersionHistory
+          model={project}
+          attached={attachedProject}
+          dirty={dirty}
+          onClose={() => setDialog(null)}
+          onCommitted={committedSnapshot}
+          onOpen={openSnapshot}
         />
       )}
       {error && (

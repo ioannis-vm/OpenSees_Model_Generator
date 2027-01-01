@@ -78,7 +78,10 @@ def test_real_static_solve_and_named_case_selection(
     client: TestClient, model: dict[str, Any]
 ) -> None:
     pytest.importorskip('openseespy.opensees')
-    assert client.get('/api/health').json() == {'status': 'ok'}
+    assert client.get('/api/health').json() == {
+        'status': 'ok',
+        'project_store': 'disabled',
+    }
 
     # Two simultaneous requests get independent subprocess domains. No shared
     # native OpenSees state or load-case results may affect the other solve.
@@ -205,7 +208,10 @@ def test_production_ui_and_health_routes(tmp_path: Path) -> None:
         api.create_app(tmp_path), base_url='http://127.0.0.1:8765'
     )
     assert 'OSMG test UI' in client.get('/').text
-    assert client.get('/api/health').json() == {'status': 'ok'}
+    assert client.get('/api/health').json() == {
+        'status': 'ok',
+        'project_store': 'disabled',
+    }
 
 
 @pytest.mark.parametrize('reverse_member', [False, True])

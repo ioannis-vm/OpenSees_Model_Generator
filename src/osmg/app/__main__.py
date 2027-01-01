@@ -17,10 +17,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description='Launch the local OSMG workbench.')
     parser.add_argument('--port', type=int, default=8765)
     parser.add_argument('--ui-directory', type=Path)
+    parser.add_argument(
+        '--project-store',
+        type=Path,
+        help='Explicit local SQLite project revision store.',
+    )
     args = parser.parse_args()
     if not 1 <= args.port <= MAX_PORT:
         parser.error('Port must be between 1 and 65535.')
-    uvicorn.run(create_app(args.ui_directory), host='127.0.0.1', port=args.port)
+    uvicorn.run(
+        create_app(args.ui_directory, project_store=args.project_store),
+        host='127.0.0.1',
+        port=args.port,
+    )
 
 
 if __name__ == '__main__':

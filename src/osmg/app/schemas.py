@@ -183,22 +183,25 @@ def _size(values: Sequence[object], expected: int, description: str) -> None:
 
 
 class ModelInput(JsonModel):
-    """A validated, solve-ready model definition without execution settings.
+    """A consistent model definition, possibly an incomplete draft.
 
     Contains geometry, sections, connectivity, supports, all named case
-    definitions and optional user-defined combinations. Validation is
-    independent of the selected run or load-step count; it never executes
-    an analysis and does not establish structural stability or compliance.
+    definitions and optional user-defined combinations. Empty collections
+    and unrestrained drafts are permitted. Every present definition and
+    reference is validated. This does not execute an analysis or establish
+    solve-readiness, structural stability or compliance.
     """
 
     name: Name
     dimensionality: Literal['2D Frame', '3D Frame']
     units: UnitSystem
-    nodes: list[NodeInput] = Field(min_length=2, max_length=MAX_NODES)
-    sections: list[SectionInput] = Field(min_length=1, max_length=MAX_SECTIONS)
-    beams: list[BeamInput] = Field(min_length=1, max_length=MAX_BEAMS)
-    supports: list[SupportInput] = Field(min_length=1, max_length=MAX_NODES)
-    cases: list[CaseInput] = Field(min_length=1, max_length=MAX_CASES)
+    nodes: list[NodeInput] = Field(default_factory=list, max_length=MAX_NODES)
+    sections: list[SectionInput] = Field(
+        default_factory=list, max_length=MAX_SECTIONS
+    )
+    beams: list[BeamInput] = Field(default_factory=list, max_length=MAX_BEAMS)
+    supports: list[SupportInput] = Field(default_factory=list, max_length=MAX_NODES)
+    cases: list[CaseInput] = Field(default_factory=list, max_length=MAX_CASES)
     combinations: list[CombinationInput] = Field(
         default_factory=list, max_length=MAX_COMBINATIONS
     )
@@ -240,9 +243,6 @@ class ModelInput(JsonModel):
         for support in self.supports:
             _reference(support.node, node_names, 'support node')
             _size(support.dofs, ndf, f'Support at {support.node!r}')
-        if not any(any(support.dofs) for support in self.supports):
-            msg = 'At least one degree of freedom must be restrained.'
-            raise ValueError(msg)
         for case in self.cases:
             if case.name in {'.', '..'} or case.name.endswith('.'):
                 msg = f'Invalid load case name: {case.name!r}.'
@@ -307,8 +307,18 @@ class ModelInput(JsonModel):
 
 
 class AnalyzeRequest(ModelInput):
-    """A single static execution request, using the same model definitions."""
+    """A single static execution request with minimum valid model definitions.
 
+    Unlike a revisionable draft, a run requires the existing minimum
+    geometry, sections, supports and load cases, and a restrained DOF.
+    These checks still do not guarantee stability or convergence.
+    """
+
+    nodes: list[NodeInput] = Field(min_length=2, max_length=MAX_NODES)
+    sections: list[SectionInput] = Field(min_length=1, max_length=MAX_SECTIONS)
+    beams: list[BeamInput] = Field(min_length=1, max_length=MAX_BEAMS)
+    supports: list[SupportInput] = Field(min_length=1, max_length=MAX_NODES)
+    cases: list[CaseInput] = Field(min_length=1, max_length=MAX_CASES)
     case_name: Name
     steps: int = Field(default=1, ge=1, le=MAX_STEPS)
 
@@ -317,11 +327,14 @@ class AnalyzeRequest(ModelInput):
         """Check selected case and bounded execution size.
 
         Raises:
-            ValueError: Too many node-steps or member-steps.
+            ValueError: Missing restraint or too many node-steps or member-steps.
         """
         _reference(
             self.case_name, {case.name for case in self.cases}, 'static load case'
         )
+        if not any(any(support.dofs) for support in self.supports):
+            msg = 'At least one degree of freedom must be restrained.'
+            raise ValueError(msg)
         if len(self.nodes) * self.steps > MAX_NODE_STEPS:
             msg = f'Number of nodes times steps exceeds {MAX_NODE_STEPS}.'
             raise ValueError(msg)

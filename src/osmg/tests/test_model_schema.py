@@ -162,3 +162,57 @@ def test_single_case_api_ignores_combination_definition(
     assert result['steps'][-1]['member_forces']['M']['i']['Mz'] == pytest.approx(
         30.0
     )
+
+
+def test_empty_and_partial_draft_definition() -> None:
+    minimal = {
+        'name': 'Empty draft',
+        'dimensionality': '2D Frame',
+        'units': 'kN, m',
+    }
+    model = ModelInput.model_validate(minimal)
+    assert model.model_dump() == {
+        **minimal,
+        'nodes': [],
+        'sections': [],
+        'beams': [],
+        'supports': [],
+        'cases': [],
+        'combinations': [],
+    }
+    with pytest.raises(ValidationError):
+        AnalyzeRequest.model_validate({**model.model_dump(), 'case_name': 'D'})
+
+    node_only = {
+        **minimal,
+        'nodes': [{'name': 'A', 'coordinates': [0, 0]}],
+    }
+    assert ModelInput.model_validate(node_only).nodes[0].name == 'A'
+    with pytest.raises(ValidationError, match='Unknown support node'):
+        ModelInput.model_validate(
+            {**node_only, 'supports': [{'node': 'Unknown', 'dofs': [True] * 3}]}
+        )
+    with pytest.raises(ValidationError, match='Unknown beam end node'):
+        ModelInput.model_validate(
+            {
+                **node_only,
+                'sections': [
+                    {'name': 'S', 'e_mod': 2e8, 'area': 0.01, 'inertia': 1e-5}
+                ],
+                'beams': [
+                    {'name': 'M', 'start': 'A', 'end': 'Missing', 'section': 'S'}
+                ],
+            }
+        )
+
+
+def test_unrestrained_draft_is_valid_but_execution_rejected(
+    definition: dict[str, Any],
+) -> None:
+    definition['supports'] = [{'node': 'A', 'dofs': [False, False, False]}]
+    model = ModelInput.model_validate(definition)
+    assert not any(model.supports[0].dofs)
+    with pytest.raises(
+        ValidationError, match='At least one degree of freedom must be restrained'
+    ):
+        AnalyzeRequest.model_validate({**definition, 'case_name': 'D'})

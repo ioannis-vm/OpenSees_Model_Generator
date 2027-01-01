@@ -1,0 +1,231 @@
+.versions-dialog {
+  width: min(1060px, 96vw) !important;
+  max-height: 90dvh;
+  padding: 0;
+  overflow: auto;
+  color: #263e51;
+}
+.versions-body {
+  padding: 14px 18px;
+  max-height: calc(90dvh - 100px);
+  overflow: auto;
+}
+.version-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+  background: #edf4f6;
+  padding: 11px 12px;
+  border-radius: 5px;
+  font-size: 12px;
+}
+.version-status strong {
+  color: #146d69;
+}
+.version-status span {
+  color: #536e82;
+}
+.version-status .version-dirty {
+  color: #a36a18;
+  font-weight: 700;
+}
+.version-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1.2fr;
+  gap: 14px;
+  margin: 14px 0;
+}
+.version-controls > div {
+  border: 1px solid #d5e1e8;
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+.version-controls h3,
+.versions-history h3,
+.version-diff h3,
+.version-help h3 {
+  font-size: 13px;
+  margin: 0 0 8px;
+  color: #314e64;
+}
+.version-controls label {
+  display: block;
+  font-size: 11px;
+  color: #637e90;
+  margin-bottom: 8px;
+}
+.version-controls input,
+.version-controls select {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+}
+.version-controls button,
+.version-actions button {
+  font-size: 11px;
+  padding: 6px 8px;
+}
+.version-controls small {
+  display: block;
+  font-size: 10px;
+  color: #6e8495;
+  margin-top: 6px;
+}
+.version-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.version-section-heading span {
+  font-size: 11px;
+  color: #637e90;
+}
+.version-table {
+  overflow: auto;
+  max-height: 230px;
+  border: 1px solid #dce6ec;
+  border-radius: 5px;
+}
+.version-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+.version-table th {
+  text-align: left;
+  background: #edf4f7;
+  color: #688092;
+  position: sticky;
+  top: 0;
+  padding: 8px 10px;
+}
+.version-table td {
+  padding: 7px 10px;
+  border-top: 1px solid #e4ebf0;
+  white-space: nowrap;
+}
+.version-table td:nth-child(2) {
+  white-space: normal;
+  min-width: 150px;
+}
+.version-table tr.selected td {
+  background: #e6f4f1;
+}
+.version-table small {
+  color: #6c8495;
+}
+.version-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 9px;
+}
+.version-actions label {
+  font-size: 11px;
+  color: #58778a;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.version-actions select {
+  padding: 4px 6px;
+}
+.version-diff {
+  border: 1px solid #c5d7e0;
+  border-radius: 6px;
+  padding: 12px;
+  margin-top: 14px;
+}
+.version-diff p {
+  font-size: 11px;
+  color: #628095;
+}
+.version-diff details {
+  margin: 8px 0;
+  border-top: 1px solid #dde8ed;
+}
+.version-diff summary {
+  cursor: pointer;
+  padding: 8px 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: #31576b;
+}
+.version-diff strong,
+.version-diff code {
+  font-size: 11px;
+  color: #1d615d;
+}
+.version-diff pre {
+  background: #f3f7f9;
+  border-radius: 5px;
+  padding: 8px;
+  overflow: auto;
+  max-height: 180px;
+  font-size: 11px;
+  color: #395467;
+  margin: 6px 0;
+}
+.version-help {
+  margin: 15px 0;
+  background: #f4f8fa;
+  padding: 14px;
+  border: 1px solid #d5e2e9;
+  border-radius: 5px;
+}
+.version-help p {
+  line-height: 1.5;
+  color: #587287;
+}
+.version-help code {
+  display: block;
+  padding: 10px;
+  background: #142b3f;
+  color: #c6e9e5;
+  border-radius: 5px;
+  overflow: auto;
+}
+.version-error,
+.version-alert {
+  padding: 10px 12px;
+  background: #fff0e8;
+  border: 1px solid #e5bba1;
+  border-radius: 5px;
+  color: #8b482d;
+  margin: 12px 0;
+  font-size: 12px;
+}
+.version-error p {
+  line-height: 1.5;
+  margin: 5px 0;
+}
+.version-notice {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: #e1f3eb;
+  color: #176c57;
+  border-radius: 5px;
+  font-weight: 600;
+  font-size: 12px;
+}
+.versions-footnote {
+  margin-right: auto;
+  color: #6b8292;
+  font-size: 11px;
+}
+.version-table input[type="radio"] {
+  accent-color: #087e76;
+}
+@media (max-width: 680px) {
+  .version-controls {
+    grid-template-columns: 1fr;
+  }
+  .versions-body {
+    padding: 10px;
+  }
+  .version-section-heading {
+    display: block;
+  }
+}

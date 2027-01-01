@@ -405,12 +405,9 @@ def combine_linear_static_cases(
         # intersection or assign values by position.
         rows.append(source.row.reindex(columns))
 
-    case_values = pd.DataFrame(rows, index=factors.columns, columns=columns)
-    with np.errstate(over='ignore', invalid='ignore'):
-        table = factors.dot(case_values)
-    if not np.isfinite(table.to_numpy(dtype=float)).all():
-        msg = 'Load combination produced nonfinite response values.'
-        raise ValueError(msg)
+    table = combine_labeled_responses(
+        factors, dict(zip(factors.columns, rows, strict=True))
+    )
     return LinearStaticCombinationResults(
         table=table,
         factors=factors,
@@ -421,3 +418,51 @@ def combine_linear_static_cases(
             name: results.cases[name].manifest_path for name in factors.columns
         },
     )
+
+
+def combine_labeled_responses(
+    factors: pd.DataFrame, responses: Mapping[str, pd.Series]
+) -> pd.DataFrame:
+    """Superpose validated response vectors with exactly the same unique labels.
+
+    This arithmetic primitive does not establish model compatibility or
+    linearity. Callers must validate source provenance and physical assumptions.
+    Factors are rows of a validated user-defined combination matrix.
+
+    Raises:
+        ValueError: Factors, case names, unique labels or values are invalid.
+    """
+    if (
+        factors.empty
+        or not factors.index.is_unique
+        or not factors.columns.is_unique
+        or set(factors.columns) != set(responses)
+        or not np.isfinite(factors.to_numpy(dtype=float)).all()
+    ):
+        msg = 'Invalid combination factors or source case labels.'
+        raise ValueError(msg)
+    columns = responses[factors.columns[0]].index
+    if columns.empty or not columns.is_unique:
+        msg = 'Source response labels must be nonempty and unique.'
+        raise ValueError(msg)
+    rows = []
+    for name in factors.columns:
+        row = responses[name]
+        if (
+            not row.index.is_unique
+            or set(row.index) != set(columns)
+            or list(row.index.names) != list(columns.names)
+            or not np.isfinite(row.to_numpy(dtype=float)).all()
+        ):
+            msg = (
+                f'Case {name!r} has incompatible or invalid response labels/values.'
+            )
+            raise ValueError(msg)
+        rows.append(row.reindex(columns))
+    case_values = pd.DataFrame(rows, index=factors.columns, columns=columns)
+    with np.errstate(over='ignore', invalid='ignore'):
+        table = factors.dot(case_values)
+    if not np.isfinite(table.to_numpy(dtype=float)).all():
+        msg = 'Load combination produced nonfinite response values.'
+        raise ValueError(msg)
+    return table

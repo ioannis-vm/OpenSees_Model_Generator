@@ -967,3 +967,12 @@ input[aria-invalid="true"] {
   padding: 8px;
   border-radius: 5px;
 }
+.combo-actions {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.combo-actions button {
+  font-size: 11px;
+  padding: 4px 6px;
+}

@@ -24,6 +24,7 @@ export type MemberLoad = {
   values: number[];
 };
 export type Case = { name: string; loads: Load[]; member_loads?: MemberLoad[] };
+export type LoadCombination = { name: string; factors: Record<string, number> };
 export type Project = {
   name: string;
   dimensionality: Dimension;
@@ -33,6 +34,7 @@ export type Project = {
   beams: Beam[];
   supports: Support[];
   cases: Case[];
+  combinations?: LoadCombination[];
 };
 export type ViewModel = {
   nodes: Node[];
@@ -79,7 +81,13 @@ export type Result = {
 };
 export type Selection = { kind: "node" | "element"; name: string };
 export type Page =
-  "nodes" | "sections" | "members" | "supports" | "loads" | "results";
+  | "nodes"
+  | "sections"
+  | "members"
+  | "supports"
+  | "loads"
+  | "combinations"
+  | "results";
 export const example: Project = {
   name: "Cantilever · verification model",
   dimensionality: "2D Frame",
@@ -240,6 +248,18 @@ export function validateProject(value: unknown): asserts value is Project {
     )
   )
     throw Error("Invalid beam connectivity or section.");
+  const coordinates = new Map(p.nodes.map((n) => [n.name, n.coordinates]));
+  const connectivity = new Set<string>();
+  for (const beam of p.beams) {
+    const a = coordinates.get(beam.start)!,
+      b = coordinates.get(beam.end)!;
+    if (Math.hypot(...a.map((x, i) => x - b[i])) <= 1e-12)
+      throw Error("Zero-length member: " + beam.name + ".");
+    const pair = JSON.stringify([beam.start, beam.end].sort());
+    if (connectivity.has(pair))
+      throw Error("Duplicate member connectivity: " + beam.name + ".");
+    connectivity.add(pair);
+  }
   if (
     p.supports.some(
       (s) =>
@@ -252,19 +272,13 @@ export function validateProject(value: unknown): asserts value is Project {
   )
     throw Error("Invalid or duplicate supports.");
   if (
-    !p.cases.length ||
     p.cases.some(
       (c) =>
         !Array.isArray(c.loads) ||
-        c.loads.some(
-          (l) => !nodes.has(l.node) || !numericArray(l.values, ndf),
-        ) ||
-        new Set(c.loads.map((l) => l.node)).size !== c.loads.length,
+        c.loads.some((l) => !nodes.has(l.node) || !numericArray(l.values, ndf)),
     )
   )
-    throw Error(
-      "Invalid or duplicate nodal loads; at least one case is required.",
-    );
+    throw Error("Invalid nodal load vector or reference.");
   const beamNames = new Set(p.beams.map((b) => b.name));
   if (
     p.cases.some(
@@ -283,6 +297,88 @@ export function validateProject(value: unknown): asserts value is Project {
     throw Error(
       "Invalid member load. Use finite global force-per-length vectors on existing members.",
     );
+  if (p.combinations !== undefined) {
+    if (!Array.isArray(p.combinations) || p.combinations.length > 100)
+      throw Error(
+        "Invalid load combination collection (maximum 100 definitions).",
+      );
+    names(p.combinations, "combination");
+    const caseNames = new Set(p.cases.map((c) => c.name));
+    for (const combination of p.combinations) {
+      if (
+        Object.keys(combination).some(
+          (key) => key !== "name" && key !== "factors",
+        ) ||
+        !combination.factors ||
+        typeof combination.factors !== "object" ||
+        Array.isArray(combination.factors)
+      )
+        throw Error("Invalid load combination definition.");
+      const factors = Object.entries(combination.factors);
+      if (
+        !factors.length ||
+        factors.length > 50 ||
+        !factors.some(([, factor]) => factor !== 0) ||
+        factors.some(
+          ([name, factor]) =>
+            !caseNames.has(name) ||
+            typeof factor !== "number" ||
+            !Number.isFinite(factor),
+        )
+      )
+        throw Error(
+          "Load combinations require finite factors on existing cases and at least one nonzero factor.",
+        );
+    }
+  }
+}
+/** Rename a model load case and every explicit combination reference atomically. */
+export function renameLoadCase(
+  project: Project,
+  oldName: string,
+  newName: string,
+): Project {
+  if (
+    !newName.trim() ||
+    !project.cases.some((c) => c.name === oldName) ||
+    project.cases.some((c) => c.name === newName && c.name !== oldName)
+  )
+    throw Error("Load case name must be nonempty and unique.");
+  if (oldName === newName) return project;
+  return {
+    ...project,
+    cases: project.cases.map((c) =>
+      c.name === oldName ? { ...c, name: newName } : c,
+    ),
+    ...(project.combinations
+      ? {
+          combinations: project.combinations.map((c) => ({
+            ...c,
+            factors: Object.fromEntries(
+              Object.entries(c.factors).map(([name, value]) => [
+                name === oldName ? newName : name,
+                value,
+              ]),
+            ),
+          })),
+        }
+      : {}),
+  };
+}
+/** Do not silently delete factors when removing a referenced case. */
+export function deleteLoadCase(project: Project, name: string): Project {
+  if (!project.cases.some((c) => c.name === name))
+    throw Error("Load case not found.");
+  const references = (project.combinations ?? []).filter((c) =>
+    Object.hasOwn(c.factors, name),
+  );
+  if (references.length)
+    throw Error(
+      "Remove the case from load combinations first: " +
+        references.map((c) => c.name).join(", ") +
+        ".",
+    );
+  return { ...project, cases: project.cases.filter((c) => c.name !== name) };
 }
 export function isResult(value: unknown): value is Result {
   if (!value || typeof value !== "object") return false;

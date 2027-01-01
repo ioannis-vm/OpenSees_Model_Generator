@@ -1,4 +1,4 @@
-"""Loopback-only FastAPI application with a bounded JSON analysis endpoint."""
+"""Loopback-only FastAPI application with bounded JSON endpoints."""
 
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
 
+from osmg.app.project_api import register_project_routes
+from osmg.app.project_store import ProjectStore
 from osmg.app.schemas import (
     AnalyzeRequest,
     AnalyzeResponse,
@@ -48,24 +50,16 @@ def _local_origin(origin: str) -> bool:
     )
 
 
-def _is_analysis_post(scope: Scope) -> bool:
-    return (
-        scope['type'] == 'http'
-        and scope['path'] == '/api/analyze'
-        and scope['method'] == 'POST'
-    )
-
-
 class LocalJsonMiddleware:
-    """Reject remote origins and oversized/non-JSON analyze requests."""
+    """Reject remote API origins and oversized/non-JSON API writes."""
 
     def __init__(self, app: ASGIApp) -> None:
         """Wrap the application."""
         self.app = app
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:  # noqa: C901
         """Bound request bytes before FastAPI parses the JSON body."""
-        if not _is_analysis_post(scope):
+        if scope['type'] != 'http' or not scope['path'].startswith('/api/'):
             await self.app(scope, receive, send)
             return
         headers = dict(scope.get('headers', []))
@@ -75,6 +69,9 @@ class LocalJsonMiddleware:
                 {'detail': 'Only local browser origins are allowed.'},
                 status_code=403,
             )(scope, receive, send)
+            return
+        if scope['method'] not in {'POST', 'PUT', 'PATCH', 'DELETE'}:
+            await self.app(scope, receive, send)
             return
         content_type = (
             headers.get(b'content-type', b'').split(b';')[0].strip().lower()
@@ -174,12 +171,15 @@ def _solve(request: AnalyzeRequest) -> AnalyzeResponse:
         _WORKERS.release()
 
 
-def create_app(ui_directory: Path | None = None) -> FastAPI:
+def create_app(
+    ui_directory: Path | None = None, *, project_store: Path | None = None
+) -> FastAPI:
     """Create the API, optionally mounting a built UI on the same local origin.
 
     Raises:
         ValueError: The chosen frontend directory does not contain index.html.
     """
+    store = ProjectStore(project_store) if project_store is not None else None
     application = FastAPI(title='OSMG Workbench API')
     application.add_middleware(LocalJsonMiddleware)
     application.add_middleware(
@@ -199,11 +199,16 @@ def create_app(ui_directory: Path | None = None) -> FastAPI:
 
     @application.get('/api/health')
     def health() -> dict[str, str]:
-        return {'status': 'ok'}
+        return {
+            'status': 'ok',
+            'project_store': 'enabled' if store is not None else 'disabled',
+        }
 
     @application.post('/api/analyze', response_model=AnalyzeResponse)
     def analyze(request: AnalyzeRequest) -> AnalyzeResponse:
         return _solve(request)
+
+    register_project_routes(application, store)
 
     if ui_directory is not None:
         if not (ui_directory / 'index.html').is_file():

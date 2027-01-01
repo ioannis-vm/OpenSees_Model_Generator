@@ -180,6 +180,19 @@ interpreted as zero. Model changes can be undone/redone; selecting an execution
 case or step count does not create a model edit or dirty its revision. This is a
 small but end-to-end workspace, not a static page.
 
+### Model-only collaborative revision history
+
+The [revision store](project-revisions.md) uses a local SQLite transaction to
+latch the expected revision number and content fingerprint before appending a
+model snapshot and human commit message. Reverts append a new revision rather
+than deleting history. Semantic diffs identify named engineering objects and
+load assignments; a portable visual comparator can show added, removed and
+changed geometry without executing a model. The optional local Studio Version
+History panel uses the same store as concurrent headless agents; an HTTP 409
+conflict leaves dirty working edits intact. No execution selection, run status,
+result files or demands are stored in the model history. Reference-valid model
+drafts can be committed before they are ready to solve.
+
 ### Deadline-oriented and AI-accessible modeling
 
 The [headless CLI](headless-studio.md) validates the same input and runs the
@@ -215,10 +228,9 @@ pretending unsupported SAP features are implemented.
 
 ## Next engineering milestones
 
-1. **Project and drawing workflow:** versioned model-only revisions with
-   named commit/diff/revert and conflict-safe concurrent agent editing, plus
-   richer grid/story templates, snapping and selection/assignment. No separate
-   competing GUI model.
+1. **Project and drawing workflow:** the model-only revision store and visual
+   comparison are implemented; extend richer grid/story templates, object
+   replication and selection/assignment. No separate competing GUI model.
 2. **Elements and recipes:** native element catalog with explicit compatible DOF
    layouts/arguments/topology/result descriptors; common frame, steel, diaphragm,
    tributary loads, slab/wall and nonlinear connection recipes. Partition mixed

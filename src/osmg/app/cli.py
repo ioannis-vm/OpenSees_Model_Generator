@@ -13,29 +13,25 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from osmg.app.schemas import AnalyzeRequest, AnalyzeResponse, analyze_input_sha256
+from osmg.app.cli_errors import (
+    EXIT_INPUT,
+    EXIT_INTERNAL,
+    EXIT_IO,
+    EXIT_SOLVER,
+    CommandError,
+)
+from osmg.app.model_document import canonical_model_document, model_sha256
+from osmg.app.schemas import (
+    AnalyzeRequest,
+    AnalyzeResponse,
+    ModelInput,
+    analyze_input_sha256,
+)
 
 PROJECT_FORMAT = 'osmg-studio'
 PROJECT_VERSION = 1
 LEGACY_STEPS = 4
 MAX_INPUT_BYTES = 2 * 1024 * 1024
-EXIT_INPUT = 2
-EXIT_IO = 3
-EXIT_SOLVER = 4
-EXIT_INTERNAL = 5
-
-
-class CommandError(Exception):
-    """A CLI failure with a stable machine-readable kind and exit status."""
-
-    def __init__(
-        self, kind: str, message: str, status: int, details: object = None
-    ) -> None:
-        """Initialize a structured command failure."""
-        super().__init__(message)
-        self.kind = kind
-        self.status = status
-        self.details = details
 
 
 class JsonArgumentParser(argparse.ArgumentParser):
@@ -102,6 +98,48 @@ def _read_json(path: Path) -> dict[str, Any]:
     return data
 
 
+def _versioned_parts(data: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """
+    Check the versioned wrapper without validating execution selections.
+
+    Raises:
+        CommandError: The versioned document structure is invalid.
+    """
+    if set(data) != {'format', 'version', 'project', 'analysis'}:
+        raise CommandError(
+            kind='invalid_project',
+            message='A versioned Studio document requires only format, version, project and analysis.',
+            status=EXIT_INPUT,
+        )
+    if data['format'] != PROJECT_FORMAT:
+        raise CommandError(
+            kind='invalid_project',
+            message='Unknown Studio project format.',
+            status=EXIT_INPUT,
+        )
+    if type(data['version']) is not int or data['version'] != PROJECT_VERSION:
+        raise CommandError(
+            kind='invalid_project',
+            message='Unsupported Studio project version.',
+            status=EXIT_INPUT,
+        )
+    project = data['project']
+    analysis = data['analysis']
+    if not isinstance(project, dict) or {'case_name', 'steps'} & project.keys():
+        raise CommandError(
+            kind='invalid_project',
+            message='The document project must contain only model data.',
+            status=EXIT_INPUT,
+        )
+    if not isinstance(analysis, dict) or set(analysis) != {'caseName', 'steps'}:
+        raise CommandError(
+            kind='invalid_project',
+            message='The document analysis requires caseName and steps.',
+            status=EXIT_INPUT,
+        )
+    return project, analysis
+
+
 def normalize_project(data: dict[str, Any]) -> AnalyzeRequest:
     """
     Migrate the accepted project forms to the single native request schema.
@@ -115,38 +153,7 @@ def normalize_project(data: dict[str, Any]) -> AnalyzeRequest:
         CommandError: Invalid format, version, or wrapper structure.
     """
     if 'format' in data or 'version' in data:
-        if set(data) != {'format', 'version', 'project', 'analysis'}:
-            raise CommandError(
-                kind='invalid_project',
-                message='A versioned Studio document requires only format, version, project and analysis.',
-                status=EXIT_INPUT,
-            )
-        if data['format'] != PROJECT_FORMAT:
-            raise CommandError(
-                kind='invalid_project',
-                message='Unknown Studio project format.',
-                status=EXIT_INPUT,
-            )
-        if type(data['version']) is not int or data['version'] != PROJECT_VERSION:
-            raise CommandError(
-                kind='invalid_project',
-                message='Unsupported Studio project version.',
-                status=EXIT_INPUT,
-            )
-        project = data['project']
-        analysis = data['analysis']
-        if not isinstance(project, dict) or {'case_name', 'steps'} & project.keys():
-            raise CommandError(
-                kind='invalid_project',
-                message='The document project must contain only model data.',
-                status=EXIT_INPUT,
-            )
-        if not isinstance(analysis, dict) or set(analysis) != {'caseName', 'steps'}:
-            raise CommandError(
-                kind='invalid_project',
-                message='The document analysis requires caseName and steps.',
-                status=EXIT_INPUT,
-            )
+        project, analysis = _versioned_parts(data)
         data = {
             **project,
             'case_name': analysis['caseName'],
@@ -164,6 +171,20 @@ def normalize_project(data: dict[str, Any]) -> AnalyzeRequest:
             )
         data = {**data, 'case_name': first['name'], 'steps': LEGACY_STEPS}
     return AnalyzeRequest.model_validate(data)
+
+
+def read_model_project(path: Path) -> dict[str, Any]:
+    """
+    Read a canonical model-only document for revision or model comparison.
+
+    Saved execution selection (including a stale case or step count) is not
+    part of the model. Wrapper structure and all model definitions are
+    nevertheless validated, and unknown model properties are rejected.
+    """
+    data = _read_json(path)
+    if 'format' in data or 'version' in data:
+        data, _ = _versioned_parts(data)
+    return canonical_model_document(data)
 
 
 def read_project(path: Path) -> AnalyzeRequest:
@@ -229,7 +250,7 @@ def accepted_input_schema() -> dict[str, Any]:
     }
 
 
-def _write_atomic(
+def publish_result(
     path: Path, payload: dict[str, Any], *, overwrite: bool = False
 ) -> None:
     """
@@ -276,6 +297,8 @@ def _write_atomic(
 
 
 def _schema(args: argparse.Namespace) -> dict[str, Any]:
+    if args.kind == 'model':
+        return ModelInput.model_json_schema()
     if args.kind == 'request':
         return AnalyzeRequest.model_json_schema()
     if args.kind == 'result':
@@ -283,10 +306,31 @@ def _schema(args: argparse.Namespace) -> dict[str, Any]:
     return accepted_input_schema()
 
 
+def _validated_model(args: argparse.Namespace) -> dict[str, Any]:
+    """Validate and identify model definitions, including incomplete drafts."""
+    document = read_model_project(args.project)
+    collections = ('nodes', 'sections', 'beams', 'supports', 'cases', 'combinations')
+    counts = {kind: len(document[kind]) for kind in collections}
+    counts['nodal_loads'] = sum(len(case['loads']) for case in document['cases'])
+    counts['member_loads'] = sum(
+        len(case['member_loads']) for case in document['cases']
+    )
+    return {
+        'status': 'model_valid',
+        'validation_scope': 'model_definitions',
+        'model_sha256': model_sha256(document),
+        'name': document['name'],
+        'dimensionality': document['dimensionality'],
+        'unit_system': document['units'],
+        'counts': counts,
+    }
+
+
 def _validated(args: argparse.Namespace) -> dict[str, Any]:
     request = _request(args)
     return {
         'status': 'valid',
+        'model_sha256': model_sha256(request),
         'input_sha256': analyze_input_sha256(request),
         'unit_system': request.units,
         'case_name': request.case_name,
@@ -339,10 +383,11 @@ def _solve_command(args: argparse.Namespace) -> dict[str, Any]:
     data = result.model_dump(mode='json')
     if output is None:
         return data
-    _write_atomic(output, data, overwrite=args.overwrite)
+    publish_result(output, data, overwrite=args.overwrite)
     return {
         'status': 'succeeded',
         'output': str(output),
+        'model_sha256': model_sha256(request),
         'input_sha256': analyze_input_sha256(request),
         'case_name': result.case_name,
         'unit_system': result.unit_system,
@@ -351,6 +396,8 @@ def _solve_command(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _parser() -> argparse.ArgumentParser:
+    from osmg.app.combination_cli import add_combine_command  # noqa: PLC0415
+
     parser = JsonArgumentParser(
         prog='osmg-studio',
         description='Validate and solve OSMG Studio JSON models without a browser.',
@@ -359,10 +406,15 @@ def _parser() -> argparse.ArgumentParser:
     schema = commands.add_parser('schema', help='Print native JSON Schema.')
     schema.add_argument(
         '--kind',
-        choices=('input', 'request', 'result'),
+        choices=('input', 'model', 'request', 'result'),
         default='input',
-        help='Accepted input forms (default), direct native request, or native result.',
+        help='Accepted run input forms (default), bare model definition, native request, or native result.',
     )
+    model = commands.add_parser(
+        'validate-model',
+        help='Validate model definitions (including drafts), without checking run readiness.',
+    )
+    model.add_argument('project', type=Path, help='Project file, or - for stdin.')
     for name in ('validate', 'solve'):
         command = commands.add_parser(
             name, help=f'{name.capitalize()} a Studio model.'
@@ -385,6 +437,7 @@ def _parser() -> argparse.ArgumentParser:
                 action='store_true',
                 help='Explicitly replace an existing result file.',
             )
+    add_combine_command(commands)
     return parser
 
 
@@ -392,11 +445,14 @@ def main() -> int:
     """Dispatch headless commands; stdout is JSON and failures are JSON stderr."""
     try:
         args = _parser().parse_args()
-        action = {
-            'schema': _schema,
-            'validate': _validated,
-            'solve': _solve_command,
-        }[args.command]
+        action = getattr(args, 'handler', None)
+        if action is None:
+            action = {
+                'schema': _schema,
+                'validate-model': _validated_model,
+                'validate': _validated,
+                'solve': _solve_command,
+            }[args.command]
         result = action(args)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))
     except ValidationError as exc:

@@ -54,3 +54,14 @@ jobs:
           done
           curl --fail --silent http://127.0.0.1:8765/api/health
           npm --prefix app run test:browser
+      - name: Verify immutable model revision workflow
+        run: |
+          python -m osmg.app --ui-directory app/dist --project-store "$RUNNER_TEMP/osmg-studio-revisions.sqlite3" > /tmp/osmg-version-store.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8765/api/health; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8765/api/health
+          npm --prefix app run test:versions

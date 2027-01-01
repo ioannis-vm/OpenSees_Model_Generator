@@ -320,9 +320,101 @@ const assert = require("node:assert/strict");
   assert.ok(csv.includes(record.response.provenance.input_sha256));
   assert.ok(csv.includes("Native local nodal-end resisting actions"));
   await page.screenshot({ path: path.join(temp, "member-end-actions.png") });
+  // Combination definitions are model-only, explicitly entered factors.
+  // Cancel leaves them unchanged; rename updates references atomically.
+  await page.getByRole("menuitem", { name: "Define", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Load combinations…" }).click();
+  assert.equal(await page.getByLabel("Factor WIND").inputValue(), "");
+  await page.getByLabel("Factor WIND").fill("1.25");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.match(
+    await page.locator(".editor").innerText(),
+    /No combinations defined yet/,
+  );
+  await page.getByRole("menuitem", { name: "Define", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Load combinations…" }).click();
+  await page.getByLabel("Combination name").fill("PROJECT-1");
+  await page.getByLabel("Factor WIND").fill("0");
+  await page.getByRole("button", { name: "OK", exact: true }).click();
+  assert.match(await page.getByRole("alert").innerText(), /nonzero/);
+  await page.getByLabel("Factor WIND").fill("1.25");
+  await page.getByLabel("Factor GRAVITY").fill("-0.3");
+  await page.screenshot({ path: path.join(temp, "combination-dialog.png") });
+  await page.getByRole("button", { name: "OK", exact: true }).click();
+  assert.match(await page.locator(".editor").innerText(), /1.25 × WIND/);
+  await page.getByRole("button", { name: /Load cases/ }).click();
+  await page.getByLabel("Active case name").fill("WIND-X");
+  await page.getByLabel("Active case name").press("Tab");
+  await page.getByRole("button", { name: "Delete case", exact: true }).click();
+  assert.match(
+    await page.getByRole("alert").innerText(),
+    /load combinations first/,
+  );
+  await page.getByRole("button", { name: "Dismiss warning" }).click();
+  await page.getByRole("button", { name: /Load combinations/ }).click();
+  assert.match(await page.locator(".editor").innerText(), /1.25 × WIND-X/);
+  await page.getByRole("button", { name: "Undo model edit" }).click();
+  assert.match(await page.locator(".editor").innerText(), /1.25 × WIND/);
+  await page.getByRole("button", { name: "Redo model edit" }).click();
+  assert.match(await page.locator(".editor").innerText(), /1.25 × WIND-X/);
+  await page.getByLabel("Analysis case").selectOption("WIND-X");
+  const combinationDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save JSON" }).click();
+  const combinationPath = path.join(temp, "project-combinations.osmg.json");
+  await (await combinationDownload).saveAs(combinationPath);
+  const combinationFile = JSON.parse(
+    await fs.readFile(combinationPath, "utf8"),
+  );
+  assert.deepEqual(combinationFile.project.combinations, [
+    { name: "PROJECT-1", factors: { "WIND-X": 1.25, GRAVITY: -0.3 } },
+  ]);
+  await page.screenshot({ path: path.join(temp, "model-combinations.png") });
+  // Draft parity: model-only files with omitted/empty collections and no cases
+  // must open without adding a fictitious execution case.
+  const draftPath = path.join(temp, "empty-draft.json");
+  await fs.writeFile(
+    draftPath,
+    JSON.stringify({
+      name: "Empty model draft",
+      dimensionality: "3D Frame",
+      units: "N-m",
+    }),
+  );
+  await page.locator("input[type=file]").setInputFiles(draftPath);
+  await page.getByText(/Legacy model opened/).waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "Run analysis" }).isDisabled(),
+    true,
+  );
+  await page.getByRole("button", { name: /Load cases 0/ }).click();
+  assert.match(
+    await page.locator(".editor").innerText(),
+    /No load cases defined/,
+  );
+  const draftDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save JSON" }).click();
+  const savedDraft = path.join(temp, "saved-draft.osmg.json");
+  await (await draftDownload).saveAs(savedDraft);
+  const emptyProject = JSON.parse(await fs.readFile(savedDraft, "utf8"));
+  assert.deepEqual(emptyProject.project.cases, []);
+  assert.equal(emptyProject.analysis.caseName, "");
+  await page.screenshot({ path: path.join(temp, "empty-draft.png") });
+  const health = await (
+    await page.request.get(new URL("/api/health", page.url()).href)
+  ).json();
+  await page.getByRole("button", { name: "Versions", exact: true }).click();
+  if (health.project_store !== "enabled") {
+    await page
+      .getByText("Project store is not configured", { exact: true })
+      .waitFor();
+    await page.screenshot({
+      path: path.join(temp, "version-store-disabled.png"),
+    });
+  } else await page.getByLabel("New project ID").waitFor();
+  await page.getByRole("button", { name: "Close version history" }).click();
 
   console.log(
-    "Browser smoke test: real API solve 2D cantilever 0.0225 m; quarter-step 0.005625 m; reaction -20000 N; edit load and re-solve 0.01125 m; JSON save/load; dependent deletion blocked; 3D solve; menu dialogs; typed-length midpoint drawing; connected-model solve; page errors",
+    "Browser smoke test: real API solve 2D cantilever 0.0225 m; quarter-step 0.005625 m; reaction -20000 N; edit load and re-solve 0.01125 m; JSON save/load; dependent deletion blocked; 3D solve; menu dialogs; typed-length midpoint drawing; connected-model solve; native member demands and provenance exports; model-only combination definitions, rename/delete safety; page errors",
     errors,
   );
   await browser.close();

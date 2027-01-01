@@ -193,7 +193,7 @@ def local_axes_from_points_and_angle(
             >>> point_j = np.array([1, 0])
             >>> ang = 0
             >>> local_axes_from_points_and_angle(point_i, point_j, ang)
-            (array([1., 0.]), None, array([ 0., -1.]))
+            (array([1., 0.]), None, array([0., 1.]))
     """
     if point_i.shape != point_j.shape:
         msg = 'Start and end points must have the same dimension.'
@@ -219,7 +219,9 @@ def _local_axes_2d(
     In the 2D case, the local coordinate system is defined in the XZ plane,
     with the Y axis pointing out of the screen. This function calculates the
     local x-axis based on the direction of the line and derives the z-axis
-    by rotating the x-axis 90 degrees counterclockwise.
+    by rotating the x-axis 90 degrees counterclockwise. In native OpenSees
+    2D force and load vectors this in-plane transverse axis is called local y;
+    the OSMG geometry stores it under the z-axis name.
 
     Args:
         point_i (numpy_array): The start point of the element.
@@ -234,8 +236,8 @@ def _local_axes_2d(
     Example:
         >>> point_i = np.array([0, 0])
         >>> point_j = np.array([1, 0])
-        >>> _local_axes_2d(point_i, point_j, 0)
-        (array([1., 0.]), None, array([ 0., -1.]))
+        >>> _local_axes_2d(point_i, point_j)
+        (array([1., 0.]), None, array([0., 1.]))
     """
     # x-axis
     x_axis = point_j - point_i

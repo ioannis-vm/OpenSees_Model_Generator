@@ -135,6 +135,13 @@ fingerprint includes these execution settings and all model definitions;
 its result provenance is specific to the run. Run-size bounds involving
 the number of steps apply only when validating an execution request.
 
+A revisionable draft may have no nodes, members, sections, supports or cases
+yet, or have only unrestrained nodes. `ModelInput` validates every present
+definition and reference but does not require minimum entity counts or
+restraints. `AnalyzeRequest` retains strict required geometry, section,
+member, support and case counts and at least one restrained DOF. A consistent
+draft is not a solve-ready or stable structural model.
+
 A user may optionally define signed static load combinations in the model:
 
 ```json

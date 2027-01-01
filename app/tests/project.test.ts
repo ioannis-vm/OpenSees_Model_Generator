@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { makeExample } from "../src/model";
+import {
+  makeExample,
+  renameLoadCase,
+  deleteLoadCase,
+  validateProject,
+} from "../src/model";
 import {
   HISTORY_LIMIT,
   commitDocument,
@@ -165,4 +170,116 @@ test("session analysis changes are not dirty and never create or drop model hist
   h = redoDocument(h);
   assert.equal(h.present.project.name, "Edited");
   assert.deepEqual(h.present.analysis, { caseName: "WIND", steps: 9 });
+});
+
+test("project-specific combination definitions roundtrip and case rename is atomic while referenced deletion is blocked", () => {
+  const project = makeExample();
+  project.combinations = [
+    { name: "PROJECT-1", factors: { WIND: 1.25, GRAVITY: -0.3 } },
+  ];
+  const old = makeDocument(project);
+  const serialized = serializeProjectFile(old);
+  assert.deepEqual(parseProjectFile(serialized).document, old);
+  const renamed = renameLoadCase(project, "WIND", "WIND-X");
+  assert.deepEqual(renamed.combinations?.[0].factors, {
+    "WIND-X": 1.25,
+    GRAVITY: -0.3,
+  });
+  assert.deepEqual(project.combinations[0].factors, {
+    WIND: 1.25,
+    GRAVITY: -0.3,
+  });
+  assert.throws(
+    () => deleteLoadCase(renamed, "WIND-X"),
+    /load combinations first/,
+  );
+  const history = commitDocument(
+    createDocumentHistory(old),
+    makeDocument(renamed, { caseName: "WIND-X" }),
+  );
+  assert.deepEqual(undoDocument(history).present.project, project);
+  assert.throws(
+    () =>
+      validateProject({
+        ...project,
+        combinations: [{ name: "Bad", factors: { WIND: 0 } }],
+      }),
+    /at least one nonzero/,
+  );
+  assert.throws(
+    () =>
+      validateProject({
+        ...project,
+        combinations: [{ name: "Bad", factors: { UNKNOWN: 1 } }],
+      }),
+    /existing cases/,
+  );
+  assert.throws(
+    () =>
+      validateProject({
+        ...project,
+        combinations: [{ name: "Bad", factors: { WIND: Infinity } }],
+      }),
+    /finite factors/,
+  );
+});
+
+test("consistent empty ModelInput drafts round-trip without inventing a load case", () => {
+  const decoded = parseProjectFile(
+    JSON.stringify({ name: "Draft", dimensionality: "3D Frame", units: "N-m" }),
+  );
+  assert.deepEqual(decoded.document.project, {
+    name: "Draft",
+    dimensionality: "3D Frame",
+    units: "N-m",
+    nodes: [],
+    sections: [],
+    beams: [],
+    supports: [],
+    cases: [],
+  });
+  assert.deepEqual(decoded.document.analysis, { caseName: "", steps: 4 });
+  assert.deepEqual(
+    parseProjectFile(serializeProjectFile(decoded.document)).document,
+    decoded.document,
+  );
+  const withCase = makeDocument({
+    ...decoded.document.project,
+    cases: [{ name: "D", loads: [] }],
+  });
+  const noCase = makeDocument(
+    deleteLoadCase(withCase.project, "D"),
+    withCase.analysis,
+  );
+  assert.equal(noCase.analysis.caseName, "");
+  assert.deepEqual(noCase.project.cases, []);
+  assert.throws(
+    () =>
+      parseProjectFile(
+        JSON.stringify({
+          name: "Bad",
+          dimensionality: "3D Frame",
+          units: "N-m",
+          nodes: null,
+        }),
+      ),
+    /Missing model collections/,
+  );
+});
+
+test("direct headless request loads as model only plus session convenience, never execution fields in project", () => {
+  const project = makeExample();
+  const parsed = parseProjectFile(
+    JSON.stringify({ ...project, case_name: "GRAVITY", steps: 8 }),
+  );
+  assert.deepEqual(parsed.document.project, project);
+  assert.deepEqual(parsed.document.analysis, { caseName: "GRAVITY", steps: 8 });
+  assert.ok(
+    !("case_name" in parsed.document.project) &&
+      !("steps" in parsed.document.project),
+  );
+  assert.throws(
+    () => parseProjectFile(JSON.stringify({ ...project, unknown_results: {} })),
+    /unsupported fields/,
+  );
 });

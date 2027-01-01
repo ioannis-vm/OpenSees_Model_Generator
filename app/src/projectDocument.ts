@@ -38,8 +38,7 @@ export function makeDocument(
   const activeCase =
     caseName && project.cases.some((c) => c.name === caseName)
       ? caseName
-      : project.cases[0]?.name;
-  if (!activeCase) throw Error("A project needs at least one load case.");
+      : (project.cases[0]?.name ?? "");
   return {
     project,
     analysis: {
@@ -57,13 +56,15 @@ function validateDocument(value: ProjectDocument) {
     typeof a !== "object" ||
     Object.keys(a).some((k) => k !== "caseName" && k !== "steps") ||
     typeof a.caseName !== "string" ||
-    !value.project.cases.some((c) => c.name === a.caseName) ||
+    (value.project.cases.length
+      ? !value.project.cases.some((c) => c.name === a.caseName)
+      : a.caseName !== "") ||
     !Number.isInteger(a.steps) ||
     a.steps < 1 ||
     a.steps > 100
   ) {
     throw Error(
-      "Invalid analysis settings: expected an existing case and 1–100 load steps.",
+      "Invalid analysis settings: expected an existing case (or no case for an empty draft) and 1–100 load steps.",
     );
   }
 }
@@ -79,6 +80,44 @@ export function serializeProjectFile(document: ProjectDocument): string {
   return JSON.stringify(file, null, 2);
 }
 
+/** Complete omitted optional model collections exactly as ModelInput does.
+ * Explicit invalid/null collections are not replaced; validation rejects them. */
+function completeModel(value: unknown): Project {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw Error("Model file must contain an object.");
+  const model = { ...(value as Record<string, unknown>) };
+  const allowed = new Set([
+    "name",
+    "dimensionality",
+    "units",
+    "nodes",
+    "sections",
+    "beams",
+    "supports",
+    "cases",
+    "combinations",
+  ]);
+  if (Object.keys(model).some((key) => !allowed.has(key)))
+    throw Error(
+      "Model contains unsupported fields. Open a compatible format to avoid losing data.",
+    );
+  for (const key of ["nodes", "sections", "beams", "supports", "cases"]) {
+    if (!Object.hasOwn(model, key)) model[key] = [];
+  }
+  if (Array.isArray(model.cases))
+    model.cases = model.cases.map((c) => {
+      if (
+        c &&
+        typeof c === "object" &&
+        !Array.isArray(c) &&
+        !Object.hasOwn(c, "loads")
+      )
+        return { ...c, loads: [] };
+      return c;
+    });
+  validateProject(model);
+  return model;
+}
 /** Decode versioned files and the original bare-model Studio JSON.
  *
  * Refuse unsupported versions rather than stripping fields or guessing how
@@ -118,16 +157,30 @@ export function parseProjectFile(text: string): {
       throw Error(
         "Project file has unsupported top-level fields. Open a compatible version rather than losing data.",
       );
-    validateProject(input.project);
     const document = {
-      project: input.project,
+      project: completeModel(input.project),
       analysis: input.analysis as AnalysisConfiguration,
     };
     validateDocument(document);
     return { document, migrated: false };
   }
-  validateProject(input);
-  return { document: makeDocument(input), migrated: true };
+  if ("case_name" in input || "steps" in input) {
+    const { case_name, steps, ...model } = input;
+    const project = completeModel(model);
+    const document: ProjectDocument = {
+      project,
+      analysis: {
+        caseName:
+          typeof case_name === "string"
+            ? case_name
+            : (project.cases[0]?.name ?? ""),
+        steps: steps === undefined ? DEFAULT_STATIC_STEPS : (steps as number),
+      },
+    };
+    validateDocument(document);
+    return { document, migrated: true };
+  }
+  return { document: makeDocument(completeModel(input)), migrated: true };
 }
 
 /** Stable content comparison is needed to recognize a saved revision even if

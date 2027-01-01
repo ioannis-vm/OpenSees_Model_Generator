@@ -90,6 +90,7 @@ def test_schema_and_all_project_forms(tmp_path: Path) -> None:
     assert overridden['case_name'] == 'GRAVITY'
     assert overridden['steps'] == 2
     assert overridden['input_sha256'] != versioned['input_sha256']
+    assert overridden['model_sha256'] == versioned['model_sha256']
 
 
 def test_native_cli_result_and_checked_provenance(tmp_path: Path) -> None:
@@ -152,6 +153,7 @@ def test_parallel_native_cli_snapshots(tmp_path: Path) -> None:
     assert len(results[1]['steps']) == 2
     assert results[0]['provenance']['run_id'] != results[1]['provenance']['run_id']
     assert summaries[0]['input_sha256'] != summaries[1]['input_sha256']
+    assert summaries[0]['model_sha256'] != summaries[1]['model_sha256']
     for result, summary in zip(results, summaries, strict=True):
         assert result['provenance']['input_sha256'] == summary['input_sha256']
     _error(_run('solve', sources[0], '--output', outputs[0]), 3, 'output_exists')
@@ -234,3 +236,68 @@ def test_parallel_publication_cannot_clobber(tmp_path: Path) -> None:
             if process.poll() is None:
                 process.kill()
                 process.communicate()
+
+
+def test_model_reader_ignores_execution_selection(tmp_path: Path) -> None:
+    """A saved model remains versionable when analysis settings are stale."""
+    from osmg.app.cli import read_model_project  # noqa: PLC0415
+    from osmg.app.model_document import model_sha256  # noqa: PLC0415
+
+    document = _document()
+    source = _write(tmp_path / 'project.json', document)
+    original = read_model_project(source)
+    document['analysis'] = {'caseName': 'REMOVED_CASE', 'steps': -99}
+    _write(source, document)
+    edited = read_model_project(source)
+    assert edited == original
+    assert model_sha256(edited) == model_sha256(original)
+    assert 'case_name' not in edited
+    assert 'steps' not in edited
+    _error(_run('validate', source), 2, 'invalid_project')
+
+
+def test_validate_model_accepts_drafts_without_execution() -> None:
+    """Empty and incomplete but consistent revisionable models need no case selection."""
+    schema = _success(_run('schema', '--kind', 'model'))
+    assert 'case_name' not in schema['properties']
+    assert 'steps' not in schema['properties']
+    assert 'nodes' in schema['properties']
+    empty = {'name': 'New model', 'dimensionality': '2D Frame', 'units': 'N-m'}
+    empty_result = _success(_run('validate-model', '-', stdin=json.dumps(empty)))
+    assert empty_result['status'] == 'model_valid'
+    assert empty_result['validation_scope'] == 'model_definitions'
+    assert not empty_result['counts']['nodes']
+    assert not empty_result['counts']['cases']
+    assert 'input_sha256' not in empty_result
+    _error(_run('validate', '-', stdin=json.dumps(empty)), 2, 'invalid_project')
+
+    draft = {**empty, 'nodes': [{'name': 'N1', 'coordinates': [0.0, 0.0]}]}
+    wrapper = {
+        'format': 'osmg-studio',
+        'version': 1,
+        'project': draft,
+        'analysis': {'caseName': 'STALE', 'steps': -1},
+    }
+    model_result = _success(_run('validate-model', '-', stdin=json.dumps(wrapper)))
+    assert model_result['counts']['nodes'] == 1
+    assert model_result['counts']['beams'] == 0
+    assert model_result['model_sha256'] != empty_result['model_sha256']
+    wrapper['analysis'] = {'caseName': 'ANY', 'steps': 200}
+    assert model_result == _success(
+        _run('validate-model', '-', stdin=json.dumps(wrapper))
+    )
+    _error(_run('validate', '-', stdin=json.dumps(wrapper)), 2, 'invalid_project')
+
+
+def test_validate_model_rejects_invalid_references() -> None:
+    """Draft validity never permits dangling member, load, or support references."""
+    project = _document()['project']
+    project['beams'][0]['end'] = 'missing'
+    _error(
+        _run('validate-model', '-', stdin=json.dumps(project)), 2, 'invalid_project'
+    )
+    project = _document()['project']
+    project['supports'] = []
+    result = _success(_run('validate-model', '-', stdin=json.dumps(project)))
+    assert result['counts']['supports'] == 0
+    _error(_run('validate', '-', stdin=json.dumps(project)), 2, 'invalid_project')

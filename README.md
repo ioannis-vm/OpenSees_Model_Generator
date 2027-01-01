@@ -30,7 +30,8 @@ python -m osmg.app --ui-directory app/dist
 
 Open `http://127.0.0.1:8765`. This is an early engineering workspace for obtaining
 analysis demands, not a design/code-compliance application. See the Studio
-README for the tested scope.
+README for the tested scope. The [SAP2000 workflow reference](docs/sap-workflow.md)
+describes the behavioral target and the OpenSees-specific analysis distinctions.
 
 ### Direct and concurrent engineering workflows
 
@@ -51,6 +52,15 @@ results. Independent requests run in isolated worker processes. Explicit
 linear-static combinations use project-supplied factors, not assumed design-code
 requirements. Model history belongs to model definitions; results are derived
 and can be exported when needed, not stored as model revisions.
+
+The [model revision store](docs/project-revisions.md) provides Git-like commit
+messages, immutable model-only snapshots, semantic diffs, and non-destructive
+reverts, using transactional local SQLite to prevent lost concurrent edits.
+Start Studio with `--project-store ./projects.sqlite` for the optional Version
+History panel, or use the direct revision CLI without a browser. The portable
+model comparison viewer can inspect revisions or any two model JSON exports.
+[Section-demand results](docs/frame-demand-results.md) describes verified local
+cut forces/moments and exact extrema for supported uniform-load members.
 
 ### External resources
 
