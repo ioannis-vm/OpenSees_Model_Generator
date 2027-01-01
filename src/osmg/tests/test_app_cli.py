@@ -268,6 +268,20 @@ def test_validate_model_accepts_drafts_without_execution() -> None:
     assert empty_result['validation_scope'] == 'model_definitions'
     assert not empty_result['counts']['nodes']
     assert not empty_result['counts']['cases']
+    for name in (
+        'load_patterns',
+        'mass_sources',
+        'modal_cases',
+        'response_spectrum_cases',
+        'nodal_mass_assignments',
+        'inline_case_nodal_loads',
+        'inline_case_member_loads',
+        'pattern_nodal_loads',
+        'pattern_member_loads',
+        'nodal_loads',
+        'member_loads',
+    ):
+        assert empty_result['counts'][name] == 0
     assert 'input_sha256' not in empty_result
     _error(_run('validate', '-', stdin=json.dumps(empty)), 2, 'invalid_project')
 
@@ -301,3 +315,71 @@ def test_validate_model_rejects_invalid_references() -> None:
     result = _success(_run('validate-model', '-', stdin=json.dumps(project)))
     assert result['counts']['supports'] == 0
     _error(_run('validate', '-', stdin=json.dumps(project)), 2, 'invalid_project')
+
+
+def test_validate_model_reports_stored_pattern_and_mass_assignments() -> None:
+    """Count each stored definition/assignment once, not each effective case load."""
+    project = json.loads(
+        EXAMPLE.with_name('studio_load_patterns.osmg.json').read_text(
+            encoding='utf-8'
+        )
+    )['project']
+    # D and W are reused in multiple existing cases. Add a legacy inline case
+    # and independent mass sources to distinguish every stored record type.
+    project['cases'].append(
+        {
+            'name': 'Inline',
+            'loads': [{'node': 'N2', 'values': [10.0, 0.0, 0.0]}],
+            'member_loads': [
+                {
+                    'member': 'B1',
+                    'coordinate_system': 'global',
+                    'values': [0.0, -10.0],
+                }
+            ],
+        }
+    )
+    project['mass_sources'] = [
+        {'name': 'M1', 'masses': [{'node': 'N2', 'values': [2.0, 1.0, 0.0]}]},
+        {
+            'name': 'M2',
+            'masses': [
+                {'node': 'N2', 'values': [3.0, 2.0, 0.0]},
+                {'node': 'N1', 'values': [0.0, 0.0, 0.0]},
+            ],
+        },
+    ]
+    project['modal_cases'] = [
+        {'name': 'Modes1', 'mass_source': 'M1', 'num_modes': 1},
+        {'name': 'Modes2', 'mass_source': 'M2', 'num_modes': 1},
+    ]
+    project['response_spectrum_cases'] = [
+        {
+            'name': 'RS1',
+            'modal_case': 'Modes1',
+            'excitation_dof': 1,
+            'periods': [0.0, 10.0],
+            'accelerations': [4.0, 4.0],
+        },
+    ]
+    result = _success(_run('validate-model', '-', stdin=json.dumps(project)))
+    assert result['status'] == 'model_valid'
+    assert result['counts'] == {
+        'nodes': 2,
+        'sections': 1,
+        'beams': 1,
+        'supports': 1,
+        'load_patterns': 2,
+        'cases': 4,
+        'combinations': 1,
+        'mass_sources': 2,
+        'modal_cases': 2,
+        'response_spectrum_cases': 1,
+        'inline_case_nodal_loads': 1,
+        'inline_case_member_loads': 1,
+        'pattern_nodal_loads': 2,
+        'pattern_member_loads': 2,
+        'nodal_loads': 3,
+        'member_loads': 3,
+        'nodal_mass_assignments': 3,
+    }

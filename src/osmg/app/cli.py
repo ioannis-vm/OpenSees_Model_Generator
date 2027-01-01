@@ -19,8 +19,10 @@ from osmg.app.cli_errors import (
     EXIT_IO,
     EXIT_SOLVER,
     CommandError,
+    CommandOutcome,
 )
 from osmg.app.model_document import canonical_model_document, model_sha256
+from osmg.app.result_validation import verify_complete_result
 from osmg.app.schemas import (
     AnalyzeRequest,
     AnalyzeResponse,
@@ -309,11 +311,34 @@ def _schema(args: argparse.Namespace) -> dict[str, Any]:
 def _validated_model(args: argparse.Namespace) -> dict[str, Any]:
     """Validate and identify model definitions, including incomplete drafts."""
     document = read_model_project(args.project)
-    collections = ('nodes', 'sections', 'beams', 'supports', 'cases', 'combinations')
+    collections = (
+        'nodes',
+        'sections',
+        'beams',
+        'supports',
+        'load_patterns',
+        'cases',
+        'combinations',
+        'mass_sources',
+        'modal_cases',
+        'response_spectrum_cases',
+    )
     counts = {kind: len(document[kind]) for kind in collections}
-    counts['nodal_loads'] = sum(len(case['loads']) for case in document['cases'])
-    counts['member_loads'] = sum(
-        len(case['member_loads']) for case in document['cases']
+    # Count stored assignment records once, independent of which cases use
+    # a pattern or what factors/steps would apply during an execution.
+    for response, key in (
+        ('nodal_loads', 'loads'),
+        ('member_loads', 'member_loads'),
+    ):
+        inline_count = sum(len(case[key]) for case in document['cases'])
+        pattern_count = sum(
+            len(pattern[key]) for pattern in document['load_patterns']
+        )
+        counts[f'inline_case_{response}'] = inline_count
+        counts[f'pattern_{response}'] = pattern_count
+        counts[response] = inline_count + pattern_count
+    counts['nodal_mass_assignments'] = sum(
+        len(source['masses']) for source in document['mass_sources']
     )
     return {
         'status': 'model_valid',
@@ -340,12 +365,6 @@ def _validated(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _solve_command(args: argparse.Namespace) -> dict[str, Any]:
-    # This API helper invokes the isolated native worker used by the GUI.
-    # No HTTP server, browser, or Node installation is required.
-    from fastapi import HTTPException  # noqa: PLC0415
-
-    from osmg.app.api import _solve  # noqa: PLC0415
-
     request = _request(args)
     output = args.output
     if output is None and args.overwrite:
@@ -364,6 +383,12 @@ def _solve_command(args: argparse.Namespace) -> dict[str, Any]:
                 message='Output already exists; choose a new file or use --overwrite.',
                 status=EXIT_IO,
             )
+    # Only load backend dependencies after input/output preflight. The native
+    # worker still runs in isolation; no server, browser or Node is required.
+    from fastapi import HTTPException  # noqa: PLC0415
+
+    from osmg.app.api import _solve  # noqa: PLC0415
+
     try:
         result = _solve(request)
     except HTTPException as exc:
@@ -371,15 +396,12 @@ def _solve_command(args: argparse.Namespace) -> dict[str, Any]:
             kind='solve_failed', message=str(exc.detail), status=EXIT_SOLVER
         ) from exc
 
-    if (
-        result.case_name != request.case_name
-        or result.unit_system != request.units
-        or len(result.steps) != request.steps
-        or result.provenance is None
-        or result.provenance.input_sha256 != analyze_input_sha256(request)
-    ):
-        msg = 'Solver result does not match the requested analysis.'
-        raise CommandError(kind='solve_failed', message=msg, status=EXIT_SOLVER)
+    try:
+        verify_complete_result(request, result)
+    except ValueError as exc:
+        raise CommandError(
+            kind='solve_failed', message=str(exc), status=EXIT_SOLVER
+        ) from exc
     data = result.model_dump(mode='json')
     if output is None:
         return data
@@ -396,6 +418,7 @@ def _solve_command(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _parser() -> argparse.ArgumentParser:
+    from osmg.app.case_batch_cli import add_run_cases_command  # noqa: PLC0415
     from osmg.app.combination_cli import add_combine_command  # noqa: PLC0415
 
     parser = JsonArgumentParser(
@@ -438,6 +461,7 @@ def _parser() -> argparse.ArgumentParser:
                 help='Explicitly replace an existing result file.',
             )
     add_combine_command(commands)
+    add_run_cases_command(commands)
     return parser
 
 
@@ -454,6 +478,13 @@ def main() -> int:
                 'solve': _solve_command,
             }[args.command]
         result = action(args)
+        if isinstance(result, CommandOutcome):
+            print(
+                json.dumps(
+                    result.payload, ensure_ascii=False, allow_nan=False, indent=2
+                )
+            )
+            return result.exit_status
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))
     except ValidationError as exc:
         details = [

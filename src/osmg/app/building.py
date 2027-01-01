@@ -8,13 +8,21 @@ from __future__ import annotations
 
 import math
 from itertools import pairwise
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import Field, FiniteFloat, StringConstraints
+from pydantic import (
+    Field,
+    FiniteFloat,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from osmg.app.schemas import (
     MAX_BEAMS,
     MAX_CASES,
+    MAX_COMBINATIONS,
+    MAX_LOAD_PATTERNS,
     MAX_LOADS,
     MAX_NODES,
     MAX_SECTIONS,
@@ -22,7 +30,9 @@ from osmg.app.schemas import (
     AnalyzeRequest,
     BeamInput,
     CaseInput,
+    CombinationInput,
     JsonModel,
+    LoadPatternInput,
     Name,
     NodalLoadInput,
     NodeInput,
@@ -85,14 +95,42 @@ class GridPointLoad(JsonModel):
     values: list[FiniteFloat] = Field(min_length=6, max_length=6)
 
 
-class BuildingCase(JsonModel):
-    """An independent named case with explicitly declared nodal loads."""
+class BuildingLoadPattern(JsonModel):
+    """Reusable, named floor and grid-point loads, without any implicit factors."""
 
     name: Name
-    floor_forces: list[FloorForce] = Field(max_length=MAX_NODES)
+    floor_forces: list[FloorForce] = Field(
+        default_factory=list, max_length=MAX_NODES
+    )
     point_loads: list[GridPointLoad] = Field(
         default_factory=list, max_length=MAX_NODES
     )
+
+
+class BuildingCase(BuildingLoadPattern):
+    """An independent case applying inline loads OR named patterns simultaneously."""
+
+    pattern_factors: dict[Name, FiniteFloat] = Field(
+        default_factory=dict, max_length=MAX_LOAD_PATTERNS
+    )
+
+    @field_validator('pattern_factors', mode='before')
+    @classmethod
+    def validate_names(cls, value: object) -> object:
+        """Use canonical normalization-collision validation before parsing keys."""
+        return CaseInput.validate_pattern_factor_names(value)
+
+    @model_validator(mode='after')
+    def validate_mode(self) -> Self:
+        """Reject any mixing of named factors and inline floor/grid declarations.
+
+        Raises:
+            ValueError: An ambiguous source of load data.
+        """
+        if self.pattern_factors and (self.floor_forces or self.point_loads):
+            msg = f'Case {self.name!r} cannot mix inline floor/grid loads and pattern factors.'
+            raise ValueError(msg)
+        return self
 
 
 class BuildingInput(JsonModel):
@@ -103,6 +141,9 @@ class BuildingInput(JsonModel):
     All base nodes receive the specified six restraint flags. Every member
     uses the canonical elastic frame section properties and native solver
     formulation. Specify a consistent unit convention; no conversion occurs.
+    Physical floor/grid assignments may be defined once as load_patterns.
+    Each named case then supplies explicit pattern factors or its own inline
+    assignments, never both. Combinations are optional model definitions.
     """
 
     name: Name
@@ -118,7 +159,13 @@ class BuildingInput(JsonModel):
         default_factory=list, max_length=MAX_NODES
     )
     base_dofs: list[bool] = Field(min_length=6, max_length=6)
+    load_patterns: list[BuildingLoadPattern] = Field(
+        default_factory=list, max_length=MAX_LOAD_PATTERNS
+    )
     cases: list[BuildingCase] = Field(min_length=1, max_length=MAX_CASES)
+    combinations: list[CombinationInput] = Field(
+        default_factory=list, max_length=MAX_COMBINATIONS
+    )
     case_name: Name
     steps: int = Field(default=1, ge=1, le=MAX_STEPS)
 
@@ -171,9 +218,10 @@ def _validate_recipe(spec: BuildingInput) -> None:
             f'limits are {MAX_NODES} and {MAX_BEAMS}.'
         )
         raise ValueError(msg)
+    groups = [*spec.load_patterns, *spec.cases]
     contributions = sum(
-        len(case.floor_forces) * n_floor_nodes + len(case.point_loads)
-        for case in spec.cases
+        len(group.floor_forces) * n_floor_nodes + len(group.point_loads)
+        for group in groups
     )
     if contributions > MAX_LOADS:
         msg = f'Expanded load contributions exceed the recipe limit ({MAX_LOADS}).'
@@ -199,8 +247,8 @@ def _validate_recipe(spec: BuildingInput) -> None:
         raise ValueError(msg)
     if any(
         floor.level not in level_names
-        for case in spec.cases
-        for floor in case.floor_forces
+        for group in groups
+        for floor in group.floor_forces
     ):
         msg = 'Floor forces must reference elevated levels; use point loads at the base.'
         raise ValueError(msg)
@@ -261,13 +309,12 @@ def _add_load(
     values_by_node[name] = total
 
 
-def _cases(spec: BuildingInput, known_nodes: set[str]) -> list[CaseInput]:
+def _floor_areas(spec: BuildingInput) -> tuple[dict[tuple[str, str], float], float]:
     widths_x = _tributary_widths(spec.x_grid)
     widths_y = _tributary_widths(spec.y_grid)
     areas = {
         (x, y): wx * wy for x, wx in widths_x.items() for y, wy in widths_y.items()
     }
-    # The spans/areas must be finite and nonzero for the tributary recipes.
     if not all(math.isfinite(area) and area > 0.0 for area in areas.values()):
         msg = 'Rectangular tributary areas must be finite and positive.'
         raise ValueError(msg)
@@ -277,40 +324,70 @@ def _cases(spec: BuildingInput, known_nodes: set[str]) -> list[CaseInput]:
     if not math.isfinite(total_area) or total_area <= 0.0:
         msg = 'Total rectangular floor area must be finite and positive.'
         raise ValueError(msg)
-    result: list[CaseInput] = []
+    return areas, total_area
+
+
+def _expand_loads(
+    group: BuildingLoadPattern,
+    known_nodes: set[str],
+    areas: dict[tuple[str, str], float],
+    total_area: float,
+) -> list[NodalLoadInput]:
+    """Expand exactly one physical load source, with no case factor arithmetic.
+
+    Raises:
+        ValueError: A point load references an unknown grid intersection.
+    """
+    values_by_node: dict[str, list[float]] = {}
+    for floor in group.floor_forces:
+        for (x, y), area in areas.items():
+            if floor.basis == 'total_equal':
+                multiplier = 1.0 / len(areas)
+            elif floor.basis == 'total_tributary_area':
+                multiplier = area / total_area
+            else:
+                multiplier = area
+            _add_load(
+                values_by_node,
+                node_name(floor.level, x, y),
+                [*(value * multiplier for value in floor.values), 0.0, 0.0, 0.0],
+            )
+    for load in group.point_loads:
+        name = node_name(load.level, load.x, load.y)
+        if name not in known_nodes:
+            msg = f'Point load references an unknown grid intersection: {name!r}.'
+            raise ValueError(msg)
+        _add_load(values_by_node, name, load.values)
+    return [
+        NodalLoadInput(node=name, values=values)
+        for name, values in values_by_node.items()
+    ]
+
+
+def _load_definitions(
+    spec: BuildingInput, known_nodes: set[str]
+) -> tuple[list[LoadPatternInput], list[CaseInput]]:
+    areas, total_area = _floor_areas(spec)
+    patterns = [
+        LoadPatternInput(
+            name=group.name,
+            loads=_expand_loads(group, known_nodes, areas, total_area),
+        )
+        for group in spec.load_patterns
+    ]
+    cases = []
     for case in spec.cases:
-        values_by_node: dict[str, list[float]] = {}
-        for floor in case.floor_forces:
-            for (x, y), area in areas.items():
-                if floor.basis == 'total_equal':
-                    multiplier = 1.0 / len(areas)
-                elif floor.basis == 'total_tributary_area':
-                    multiplier = area / total_area
-                else:
-                    multiplier = area
-                _add_load(
-                    values_by_node,
-                    node_name(floor.level, x, y),
-                    [*(value * multiplier for value in floor.values), 0.0, 0.0, 0.0],
-                )
-        for load in case.point_loads:
-            name = node_name(load.level, load.x, load.y)
-            if name not in known_nodes:
-                msg = (
-                    f'Point load references an unknown grid intersection: {name!r}.'
-                )
-                raise ValueError(msg)
-            _add_load(values_by_node, name, load.values)
-        result.append(
+        # Keep this guard even for a caller that used pydantic model_copy
+        # without validation; never discard inline declarations.
+        case.validate_mode()
+        cases.append(
             CaseInput(
                 name=case.name,
-                loads=[
-                    NodalLoadInput(node=name, values=values)
-                    for name, values in values_by_node.items()
-                ],
+                loads=_expand_loads(case, known_nodes, areas, total_area),
+                pattern_factors=case.pattern_factors,
             )
         )
-    return result
+    return patterns, cases
 
 
 def building_frame(spec: BuildingInput) -> AnalyzeRequest:
@@ -318,8 +395,12 @@ def building_frame(spec: BuildingInput) -> AnalyzeRequest:
 
     No automatic self-weight, mass, member loads, design checks, code load
     factors or load combinations are generated. Section weight metadata does
-    not create loads. Loads declared multiple times at a node in one case are
-    added. Cases are independent. The canonical API validates the final model
+    not create loads. Loads declared multiple times at a node in a single
+    physical source are added. User-defined patterns expand once; each case
+    may apply signed factors to named patterns, or retain inline loads.
+    Explicit combinations are preserved as model definitions, not executed.
+    Canonical case resolution and the existing native solver apply the factors,
+    and the canonical API validates the final model
     and the existing native solver performs the analysis. Invalid geometry,
     assignments, loads or expansion limits are rejected before analysis.
     """
@@ -341,6 +422,7 @@ def building_frame(spec: BuildingInput) -> AnalyzeRequest:
         for x in spec.x_grid
         for y in spec.y_grid
     ]
+    patterns, cases = _load_definitions(spec, {node.name for node in nodes})
     return AnalyzeRequest(
         name=spec.name,
         dimensionality='3D Frame',
@@ -349,7 +431,9 @@ def building_frame(spec: BuildingInput) -> AnalyzeRequest:
         sections=spec.sections,
         beams=_members(spec),
         supports=supports,
-        cases=_cases(spec, {node.name for node in nodes}),
+        load_patterns=patterns,
+        cases=cases,
+        combinations=spec.combinations,
         case_name=spec.case_name,
         steps=spec.steps,
     )

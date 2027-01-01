@@ -8,8 +8,9 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "test:browser": "node tests/smoke.cjs",
-    "test:model": "node --import tsx --test tests/model.test.ts tests/drawing.test.mts tests/project.test.ts tests/results.test.ts",
-    "test:versions": "node tests/versions.cjs"
+    "test:model": "node --import tsx --test tests/model.test.ts tests/drawing.test.mts tests/project.test.ts tests/results.test.ts tests/member-demand-chart.test.ts",
+    "test:versions": "node tests/versions.cjs",
+    "test:batch": "node tests/batch.cjs"
   },
   "dependencies": {
     "react": "^19.0.0",

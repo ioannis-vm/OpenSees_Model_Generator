@@ -33,7 +33,13 @@ There are two explicit validation scopes:
 - `validate-model` checks model definitions and returns `model_valid`, a model
   SHA-256, units, and object/load counts. Reference-consistent drafts can be
   empty or incomplete, and saved execution options (selected case/steps) are
-  ignored. It does not start a solver or imply run readiness.
+  ignored. It does not start a solver or imply run readiness. Counts include
+  named load patterns, static/modal/spectrum cases, mass sources, combinations
+  and stored nodal mass assignments. The `inline_case_*` and `pattern_*`
+  load counts distinguish inline and reusable assignments; `nodal_loads` and
+  `member_loads` are their respective totals. These are counts of stored
+  records, including any zero assignments, not effective loads in a selected
+  analysis. Reusing a pattern in several cases does not multiply its count.
 - `validate` checks a complete static execution request, including selected
   load case, step count, and minimum geometry/restraints. It still does not
   establish stability or guarantee solver convergence.
@@ -80,6 +86,91 @@ Use a consistent system of force, length, and time units. The model's
 In the example, the fixed-base horizontal load is 20,000 N and the final
 tip displacement is 0.0225 m. Native local member end actions are reported
 alongside nodal displacements and reactions.
+
+## Reusable load patterns and simultaneous load cases
+
+A **load pattern** defines physical loads on named nodes or members. A
+**load case** applies one or more patterns at user-supplied signed factors
+simultaneously in a native static analysis. A response combination instead
+combines completed case results under an explicitly appropriate contract.
+
+For example, in a model containing the cantilever node and member names:
+
+```json
+"load_patterns": [
+  {"name": "D", "loads": [{"node": "N2", "values": [0, -5000, 0]}]},
+  {"name": "W", "member_loads": [
+    {"member": "B1", "coordinate_system": "global", "values": [1000, 0]}
+  ]}
+],
+"cases": [
+  {"name": "Gravity", "pattern_factors": {"D": 1}},
+  {"name": "Wind", "pattern_factors": {"W": 1}},
+  {"name": "Concurrent", "pattern_factors": {"D": 1.2, "W": 0.5}}
+]
+```
+
+Run the complete example:
+
+```sh
+osmg-studio solve examples/studio_load_patterns.osmg.json --case Concurrent --steps 2
+```
+
+No design code or self-weight pattern is generated automatically. In this
+workflow the supplied pattern loads use the same signed global units and
+DOF/coordinate conventions as the legacy inline case assignments. Patterns
+are reused without mutation, and all their factored assignments to the same
+target add in each independent case. Finite signed and zero factors are
+valid; a nonempty all-zero factor map explicitly applies zero loads.
+Legacy inline case loads remain valid, but a case cannot mix nonempty inline
+assignment lists with a nonempty pattern factor map. An empty map means
+the case has inline or no loads. Unknown names and nonfinite effective
+loads or totals are rejected.
+
+
+## Select independent cases and run them as a batch
+
+As in a desktop analysis-case selection dialogue, execute only the named cases
+you explicitly request. They all use the same model-only snapshot, independent
+of any saved case selection or step count:
+
+```sh
+osmg-studio run-cases examples/studio_cantilever.osmg.json --case WIND --case GRAVITY --steps 4 --jobs 2 --output independent-demands.json
+osmg-studio run-cases project.osmg.json --all --steps 1
+```
+
+The repeated `--case` options select and order the cases; `--all` must be
+explicit and selects all cases in model order. They are mutually exclusive.
+The default execution is one static load step and one worker. With
+`--jobs 2`, the CLI runs at most two isolated native worker processes at
+a time. Each case receives its own validated native request and request
+fingerprint. The complete batch is bounded to 100,000 node-steps and
+100,000 member-steps, in addition to the native per-case limits. Split bigger
+campaigns into separate batches.
+
+The batch reports `status: succeeded` only if every selected case completed;
+`partial` means some independently completed cases and some failures;
+`failed` means no successful case. Every requested case has its own status,
+and a failed case has an error and **no result**. The returned result envelope
+includes only genuine complete results with native provenance. A failure in
+one case does not recreate, erase, or prevent the independent results from
+other cases.
+
+All three batch statuses are JSON on stdout (exit 0 for succeeded, exit 4
+for partial/failed). With explicit `--output`, the complete batch artifact is
+atomically published even if some cases failed; stdout then contains a compact
+status summary identifying the file and cases. Without `--output`, no
+persistent result file is generated. Invalid input/selection exits 2
+before launching workers or writing an output, and output collisions exit 3.
+Neither batch results nor run settings become model history.
+
+This is independent static case selection, not a nonlinear state-dependent
+case dependency scheduler or an automatic result combination. If a selected
+case references multiple load patterns, their user-supplied factors are applied
+simultaneously within that case by the native worker, including its explicit
+member transformations. In contrast, the named combination command combines
+already computed compatible linear demands. A batch does not add responses
+from different cases, nor assume one case preloads the next.
 
 ## Explicit named load combinations
 

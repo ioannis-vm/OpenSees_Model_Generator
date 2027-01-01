@@ -584,6 +584,7 @@ class Analysis:
 
         Raises:
           TypeError: If the model type is invalid.
+          ValueError: If a uniform load is assigned to a nonlinear member.
         """
         if time_series_tag not in self._time_series_tags:
             ops.timeSeries('Linear', time_series_tag)
@@ -601,6 +602,13 @@ class Analysis:
             if component.tags & self.settings.ignore_by_tag:
                 continue
             assert isinstance(component, BeamColumnAssembly)
+            if any(
+                isinstance(element, BeamColumnElement)
+                and element.geomtransf.transf_type != 'Linear'
+                for element in component.elements.values()
+            ):
+                msg = 'Uniform member loads require Linear transformation.'
+                raise ValueError(msg)
             local_udls = component.calculate_element_udl(global_udl)
             for beamcolumn_element_uid, local_udl in local_udls.items():
                 if self.model.dimensionality == '3D Frame':

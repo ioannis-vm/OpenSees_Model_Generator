@@ -5,6 +5,12 @@ import {
   renameLoadCase,
   deleteLoadCase,
   validateProject,
+  changeDimension,
+  renameMassSource,
+  deleteMassSource,
+  replaceModalCase,
+  deleteModalCase,
+  replaceSpectrumCase,
 } from "../src/model";
 import {
   HISTORY_LIMIT,
@@ -282,4 +288,76 @@ test("direct headless request loads as model only plus session convenience, neve
     () => parseProjectFile(JSON.stringify({ ...project, unknown_results: {} })),
     /unsupported fields/,
   );
+});
+
+test("pattern/transform model definitions survive versioned project save and legacy headless request import", () => {
+  const project = makeExample();
+  project.load_patterns = [
+    { name: "P", loads: [{ node: "N2", values: [5, 0, 0] }] },
+  ];
+  project.cases = [{ name: "Static", loads: [], pattern_factors: { P: 2 } }];
+  project.beams[0].transf_type = "Corotational";
+  const doc = makeDocument(project, { caseName: "Static", steps: 7 });
+  assert.deepEqual(parseProjectFile(serializeProjectFile(doc)).document, doc);
+  assert.deepEqual(
+    parseProjectFile(
+      JSON.stringify({ ...project, case_name: "Static", steps: 7 }),
+    ).document,
+    doc,
+  );
+});
+
+test("mass source, modal and response spectrum definitions roundtrip and references remain safe", () => {
+  const p = changeDimension(makeExample(), "3D Frame");
+  p.mass_sources = [
+    {
+      name: "MASS",
+      masses: [{ node: "N2", values: [1000, 1000, 1000, 0, 0, 0] }],
+    },
+  ];
+  p.modal_cases = [{ name: "MODE", mass_source: "MASS", num_modes: 3 }];
+  p.response_spectrum_cases = [
+    {
+      name: "SPEC",
+      modal_case: "MODE",
+      excitation_dof: 1,
+      periods: [0, 0.5, 1],
+      accelerations: [2, 3, 1],
+    },
+  ];
+  validateProject(p);
+  const doc = makeDocument(p);
+  assert.deepEqual(parseProjectFile(serializeProjectFile(doc)).document, doc);
+  const renamed = renameMassSource(p, "MASS", "MASS-NEW");
+  assert.equal(renamed.modal_cases?.[0].mass_source, "MASS-NEW");
+  assert.throws(
+    () => deleteMassSource(renamed, "MASS-NEW"),
+    /references from modal/,
+  );
+  const modal = replaceModalCase(renamed, "MODE", {
+    name: "MODE-NEW",
+    mass_source: "MASS-NEW",
+    num_modes: 2,
+  });
+  assert.equal(modal.response_spectrum_cases?.[0].modal_case, "MODE-NEW");
+  assert.throws(() => deleteModalCase(modal, "MODE-NEW"), /spectrum cases/);
+  assert.throws(() => renameLoadCase(modal, "WIND", "MODE-NEW"), /unique/);
+  assert.throws(
+    () => changeDimension(modal, "2D Frame"),
+    /unavailable while mass/,
+  );
+  assert.throws(
+    () =>
+      replaceSpectrumCase(modal, "SPEC", {
+        name: "SPEC",
+        modal_case: "MODE-NEW",
+        excitation_dof: 1,
+        periods: [1, 0],
+        accelerations: [1, 2],
+      }),
+    /strictly increasing/,
+  );
+  const bad = structuredClone(p);
+  bad.mass_sources![0].masses[0].values[0] = -1;
+  assert.throws(() => validateProject(bad), /nonnegative/);
 });

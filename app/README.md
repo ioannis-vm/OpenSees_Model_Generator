@@ -171,3 +171,92 @@ the server with the above flag, and run `npm run test:versions` from `app/`.
 This test creates its own uniquely named test project, verifies a conflict
 with an independent headless API commit and appends a revert. It must not be
 run on a production project store if test projects are unwanted.
+
+### Reusable load patterns and frame properties
+
+**Define → Load patterns…** defines named reusable assignments. Select a
+pattern in **Load patterns**, then assign explicit nodal loads or global
+uniform member loads to it; the Assign menu and object context menus can
+target the active pattern. **Define → Load cases…** creates an independent
+static case with explicit pattern factors. A case either has legacy inline
+assignments or references patterns; it cannot mix the two. Blank factors
+are omitted; an explicitly entered zero is allowed. Pattern definitions
+and case factors are model content and participate in model undo, revision
+history and serialization. Renaming a pattern updates referencing cases;
+deleting a referenced pattern is blocked. Patterns have no assumed code
+load types, factors or automatic self-weight. Section weight per length
+is metadata; assign actual loads explicitly.
+
+For example, define a pattern with a 10 kN lateral nodal load at N2, then
+define a named static case with its pattern factor 2. Running that case
+on the example cantilever yields the same 0.0225 m tip displacement as the
+20 kN inline WIND case. Pattern assignments are shown for the active
+pattern; static case preview arrows show the effective factored nodal
+loads. Uniform member loads are listed in the editor, not drawn as nodal
+arrows.
+
+Right-click a frame member and choose **Edit properties** to open its
+transactional frame-properties dialog. The geometric transformation
+(Linear, PDelta, or Corotational) is **per member**, not a global SAP
+nonlinear setting. A 3D local angle is in radians about the native member
+axis according to the displayed vertical/nonvertical convention; 2D
+angle is zero. The fields survive model load/save and connected midpoint
+splits. Non-Linear members do not support uniform member loads or derived
+section-cut diagrams; the native analysis still returns nodal results
+and recorded local end actions where supported.
+
+### Signed member force diagrams
+
+After solving a static case, pick a member in the viewport or native
+member-end action table, then click **Member diagram** (or
+**View → Show member force diagram…**). Studio requests the actual
+native-derived section cuts for the selected converged step, passing the
+exact case request, run provenance and recorded end actions. It displays
+the signed curve with governing analytical extrema, distances/stations,
+model units, source hash and explicit local section sign convention.
+These are linear uniform-member section cuts; they are not the native
+nodal-end resisting-action sign convention or design-code checks.
+Unsupported or mismatched data is explicitly reported and no fabricated
+curve is drawn. Export demand JSON is an explicit download, not a
+tracked model revision or persistent analysis history.
+
+### Model-only dynamic definitions
+
+**Define → Mass sources**, **Modal cases**, and **Response spectra** open the
+dynamic definition editor. Add explicit diagonal nodal translational masses
+and rotary inertias in model-consistent units, choose a named mass source
+and requested eigenmode count, and paste project-supplied ordered period /
+pseudo-spectral-acceleration pairs with an explicit global excitation
+direction. No gravity-to-mass conversion, automatic self mass, generated
+code spectrum, or assumed mode count is applied. References are preserved
+on rename and dependent deletion is blocked. Dimension conversion is
+blocked while dynamic definitions exist to avoid an implicit reinterpretation
+of masses, inertias or excitation axes.
+
+These definitions are saved and versioned as part of the model. Native
+modal and response-spectrum execution is through the headless workflow;
+the browser Run button still solves named static cases only. Mode shapes,
+periods and response spectrum outputs are not fabricated by this editor.
+
+### Independent static case batches
+
+**Analysis → Set Load Cases to Run…** opens a checklist of named static
+cases. Only the current case is selected initially; select additional cases
+explicitly and choose one or two workers. Cancel leaves the model and
+execution selection unchanged. OpenSees solves the selected cases independently
+against one model snapshot. The Results panel shows the model fingerprint,
+requested steps, and each case's success/failure status. Select successful
+cases to inspect the native displacements, reactions, member-end actions and
+derived diagrams without solving again. Failed cases display the actual
+solver error, with no results attached. An unselected case has no batch result.
+
+Batch results are ephemeral: model edits, undo/redo, project replacement,
+changing the number of load steps or starting a new solve clear them.
+Switching among cached cases does not alter model revisions or dirty state.
+Nothing from the batch runs is included in saved model JSON or revision
+history.
+
+With the local native application serving the built UI, run
+`npm run test:batch` for the Playwright test of both successful cases,
+real native solver failure in an independent case, cached selection,
+invalidated results and the model-only save state.

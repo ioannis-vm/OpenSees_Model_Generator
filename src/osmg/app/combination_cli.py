@@ -101,6 +101,18 @@ def combine_request(
             message='Use --assume-linear-elastic for independent linear static cases.',
             status=EXIT_INPUT,
         )
+    nonlinear_members = [
+        beam.name for beam in request.beams if beam.transf_type != 'Linear'
+    ]
+    if nonlinear_members:
+        raise CommandError(
+            kind='nonlinear_transformation_unsupported',
+            message=(
+                'Linear static superposition requires Linear transformation for '
+                f'every member; incompatible members: {", ".join(nonlinear_members)}.'
+            ),
+            status=EXIT_INPUT,
+        )
     definitions = {item.name: item.factors for item in request.combinations}
     selected = list(definitions if names is None else names)
     if (

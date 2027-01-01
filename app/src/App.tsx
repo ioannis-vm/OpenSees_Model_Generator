@@ -6,6 +6,15 @@ import {
   type MouseEvent,
 } from "react";
 import Viewport from "./Viewport";
+import DemandDialog from "./DemandDialog";
+import { CaseBatchDialog, BatchResults } from "./CaseBatchDialog";
+import {
+  type ActiveBatch,
+  type BatchOptions,
+  validateBatchOptions,
+  validateCaseBatch,
+} from "./batchResults";
+import DynamicsEditor, { type DynamicsTab } from "./DynamicsEditor";
 import VersionHistory from "./VersionHistory";
 import { type RevisionInfo, type ProjectSnapshot } from "./projectStore";
 import { resolveWorkPlane, isOnWorkPlane, type WorkPlaneName } from "./drawing";
@@ -28,6 +37,8 @@ import {
   LoadCaseDialog,
   AnalysisOptionsDialog,
   LoadCombinationDialog,
+  LoadPatternDialog,
+  FrameMemberDialog,
 } from "./StudioDialogs";
 import {
   type ResultKind,
@@ -46,6 +57,17 @@ import {
   type Section,
   type DrawPoint,
   type MemberLoad,
+  type LoadAssignments,
+  type Beam,
+  type FrameTransformation,
+  transformations,
+  replaceMember,
+  hasPatternFactors,
+  renameLoadPattern,
+  deleteLoadPattern,
+  loadOwners,
+  effectiveCaseLoads,
+  allAnalysisCaseNames,
   renameLoadCase,
   deleteLoadCase,
   applyDrawing,
@@ -66,7 +88,9 @@ const labels: Record<Page, string> = {
   members: "Members",
   supports: "Supports",
   loads: "Load cases",
+  patterns: "Load patterns",
   combinations: "Load combinations",
+  dynamics: "Dynamic definitions",
   results: "Results",
 };
 const glyphs: Record<Page, string> = {
@@ -75,7 +99,9 @@ const glyphs: Record<Page, string> = {
   members: "╱",
   supports: "△",
   loads: "↓",
+  patterns: "▤",
   combinations: "⊕",
+  dynamics: "≈",
   results: "≋",
 };
 const fmt = (x: number | undefined) =>
@@ -262,6 +288,7 @@ export default function App() {
     name: "N2",
   });
   const [result, setResult] = useState<Result | null>(null);
+  const [batch, setBatch] = useState<ActiveBatch | null>(null);
   const [step, setStep] = useState(0);
   const [scale, setScale] = useState(30);
   const [showDeformed, setShowDeformed] = useState(true);
@@ -281,9 +308,27 @@ export default function App() {
   const [ortho, setOrtho] = useState(false);
   const [drawSection, setDrawSection] = useState("S1");
   const [dialog, setDialog] = useState<
-    "case" | "analysis" | "combination" | "versions" | null
+    | "case"
+    | "analysis"
+    | "batch"
+    | "combination"
+    | "versions"
+    | "pattern"
+    | "member"
+    | "demand"
+    | null
   >(null);
   const [combinationName, setCombinationName] = useState<string | undefined>();
+  const [patternName, setPatternName] = useState("");
+  const [dynamicsTab, setDynamicsTab] = useState<DynamicsTab>("mass");
+  const [patternDialogName, setPatternDialogName] = useState<
+    string | undefined
+  >();
+  const [caseDialogName, setCaseDialogName] = useState<string | undefined>();
+  const [memberDialogName, setMemberDialogName] = useState<
+    string | undefined
+  >();
+  const [demandMember, setDemandMember] = useState<string | null>(null);
   const [context, setContext] = useState<{
     selection: Selection;
     x: number;
@@ -331,6 +376,7 @@ export default function App() {
   }
   function invalidate() {
     invalidNumeric.current = false;
+    setBatch(null);
     setResult(null);
     setStep(0);
     setError("");
@@ -399,6 +445,16 @@ export default function App() {
   }
   const caseIndex = project.cases.findIndex((c) => c.name === caseName);
   const activeCase = project.cases[caseIndex] || project.cases[0];
+  const patterns = project.load_patterns ?? [];
+  const activePattern =
+    patterns.find((p) => p.name === patternName) ?? patterns[0];
+  const memberDialog = project.beams.find((b) => b.name === memberDialogName);
+  let appliedLoads: LoadAssignments | undefined;
+  try {
+    if (activeCase) appliedLoads = effectiveCaseLoads(project, activeCase);
+  } catch {
+    /* invalid draft: API validation reports at solve */
+  }
   const ndm = axes(project.dimensionality).length,
     ndf = dofLabels(project.dimensionality).length;
   const nodeNames = project.nodes.map((n) => n.name),
@@ -475,6 +531,30 @@ export default function App() {
     );
     if (next === current) return;
     updateHistory(next);
+    if (
+      next.present.project === current.present.project &&
+      batch?.project === next.present.project &&
+      batch.response.requested.steps === next.present.analysis.steps
+    ) {
+      const cached = batch.response.cases.find(
+        (c) => c.case_name === next.present.analysis.caseName,
+      );
+      setError("");
+      if (cached?.status === "succeeded") {
+        setResult(cached.result);
+        setStep(cached.result.steps.length - 1);
+        setMessage("Inspecting cached case · " + cached.case_name);
+      } else {
+        setResult(null);
+        setStep(0);
+        setMessage(
+          cached?.status === "failed"
+            ? "Selected case failed · no result available"
+            : "Selected case was not included in the batch",
+        );
+      }
+      return;
+    }
     invalidate();
     reconcileSelection(p);
     setMessage(message);
@@ -517,6 +597,21 @@ export default function App() {
           node: l.node === old ? name : l.node,
         })),
       }));
+      if (project.load_patterns)
+        p.load_patterns = project.load_patterns.map((pattern) => ({
+          ...pattern,
+          loads: pattern.loads.map((l) => ({
+            ...l,
+            node: l.node === old ? name : l.node,
+          })),
+        }));
+      if (project.mass_sources)
+        p.mass_sources = project.mass_sources.map((source) => ({
+          ...source,
+          masses: source.masses.map((m) =>
+            m.node === old ? { ...m, node: name } : m,
+          ),
+        }));
       if (selection?.kind === "node" && selection.name === old)
         setSelection({ kind: "node", name });
     } else if (kind === "sections") {
@@ -528,17 +623,12 @@ export default function App() {
         section: b.section === old ? name : b.section,
       }));
     } else if (kind === "beams") {
-      p.beams = project.beams.map((b, j) => (j === i ? { ...b, name } : b));
-      p.cases = project.cases.map((c) =>
-        c.member_loads
-          ? {
-              ...c,
-              member_loads: c.member_loads.map((l) =>
-                l.member === old ? { ...l, member: name } : l,
-              ),
-            }
-          : c,
-      );
+      try {
+        p = replaceMember(project, old, { ...project.beams[i], name });
+      } catch (e) {
+        fail(e);
+        return;
+      }
       if (selection?.kind === "element" && selection.name === old)
         setSelection({ kind: "element", name });
     } else {
@@ -611,6 +701,16 @@ export default function App() {
       fail(e);
     }
   }
+  function openMemberDemand(name?: string) {
+    const target =
+      name ?? (selection?.kind === "element" ? selection.name : undefined);
+    if (!result || !target) {
+      fail("Run the analysis and select a member to inspect section demands.");
+      return;
+    }
+    setDemandMember(target);
+    setDialog("demand");
+  }
   function exportResultCsv(kind: ResultKind) {
     if (!result || running) return;
     try {
@@ -657,6 +757,7 @@ export default function App() {
     }
     setError("");
     setMessage("");
+    setBatch(null);
     setResult(null);
     try {
       validateProject(project);
@@ -720,6 +821,83 @@ export default function App() {
     }
   }
 
+  async function runBatch(options: BatchOptions) {
+    if (running) return;
+    if (invalidNumeric.current) {
+      invalidNumeric.current = false;
+      setDialog(null);
+      return;
+    }
+    const original = historyRef.current.present.project;
+    try {
+      validateProject(original);
+      validateBatchOptions(original, options);
+      setDialog(null);
+      setDrawMode("select");
+      setRunning(true);
+      invalidate();
+      const response = await fetch("/api/analyze-batch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: original,
+          case_names: options.caseNames,
+          all_cases: false,
+          steps: options.steps,
+          jobs: options.jobs,
+        }),
+      });
+      const payload: unknown = await response.json();
+      if (!response.ok) {
+        const details = payload as { detail?: unknown };
+        const detail = details.detail ?? "Case batch failed.";
+        throw Error(
+          Array.isArray(detail)
+            ? detail.map((d) => d?.msg || String(d)).join(" · ")
+            : String(detail),
+        );
+      }
+      const nextBatch = validateCaseBatch(original, options, payload);
+      if (historyRef.current.present.project !== original)
+        throw Error("Model changed while running; rerun analysis.");
+      const selected =
+        nextBatch.cases.find(
+          (c) => c.status === "succeeded" && c.case_name === caseName,
+        ) ??
+        nextBatch.cases.find((c) => c.status === "succeeded") ??
+        nextBatch.cases.find((c) => c.case_name === caseName) ??
+        nextBatch.cases[0];
+      updateHistory(
+        commitDocument(
+          historyRef.current,
+          makeDocument(original, {
+            caseName: selected.case_name,
+            steps: options.steps,
+          }),
+        ),
+      );
+      setBatch({ project: original, response: nextBatch });
+      if (selected.status === "succeeded") {
+        setResult(selected.result);
+        setStep(selected.result.steps.length - 1);
+        setShowDeformed(true);
+      }
+      setPage("results");
+      setMessage(
+        "Batch completed · " +
+          nextBatch.succeeded_count +
+          " succeeded · " +
+          nextBatch.failed_count +
+          " failed",
+      );
+    } catch (e) {
+      setDialog(null);
+      fail(e);
+    } finally {
+      setRunning(false);
+    }
+  }
+
   const choose = (s: Selection | null) => {
     setSelection(s);
     if (s && page !== "results")
@@ -743,9 +921,16 @@ export default function App() {
       if (
         project.beams.some((b) => b.start === s.name || b.end === s.name) ||
         project.supports.some((r) => r.node === s.name) ||
-        project.cases.some((c) => c.loads.some((l) => l.node === s.name))
+        loadOwners(project).some((c) =>
+          c.loads.some((l) => l.node === s.name),
+        ) ||
+        project.mass_sources?.some((source) =>
+          source.masses.some((m) => m.node === s.name),
+        )
       ) {
-        fail("Remove members, supports and loads referencing this node first.");
+        fail(
+          "Remove members, supports and loads referencing this node first (including mass assignments).",
+        );
         return;
       }
       edit({
@@ -754,7 +939,7 @@ export default function App() {
       });
     } else {
       if (
-        project.cases.some((c) =>
+        loadOwners(project).some((c) =>
           c.member_loads?.some((l) => l.member === s.name),
         )
       ) {
@@ -777,6 +962,10 @@ export default function App() {
     setPage("supports");
   }
   function assignLoad(node: string) {
+    if (hasPatternFactors(activeCase)) {
+      fail("Assign loads to a reusable load pattern for this case.");
+      return;
+    }
     if (!activeCase) {
       fail("Define a load case before assigning loads.");
       return;
@@ -792,6 +981,10 @@ export default function App() {
     setPage("loads");
   }
   function addMemberLoad(member?: string) {
+    if (hasPatternFactors(activeCase)) {
+      fail("Assign loads to a reusable load pattern for this case.");
+      return;
+    }
     if (!activeCase) {
       fail("Define a load case before assigning distributed loads.");
       return;
@@ -801,6 +994,13 @@ export default function App() {
       (selection?.kind === "element" ? selection.name : project.beams[0]?.name);
     if (!target || !project.beams.some((b) => b.name === target)) {
       fail("Create or select a member before assigning a distributed load.");
+      return;
+    }
+    if (
+      (project.beams.find((b) => b.name === target)?.transf_type ??
+        "Linear") !== "Linear"
+    ) {
+      fail("Uniform loads require a Linear member transformation.");
       return;
     }
     const newLoad: MemberLoad = {
@@ -832,9 +1032,116 @@ export default function App() {
       }),
     });
   }
+  function patchPatternAssignments(assignments: LoadAssignments) {
+    if (!activePattern) {
+      fail("Define a load pattern first.");
+      return;
+    }
+    edit({
+      ...project,
+      load_patterns: patterns.map((p) =>
+        p.name === activePattern.name ? { ...p, ...assignments } : p,
+      ),
+    });
+  }
+  function patchCaseAssignments(assignments: LoadAssignments) {
+    if (!activeCase || hasPatternFactors(activeCase)) {
+      fail("Edit the referenced load patterns for this case.");
+      return;
+    }
+    edit({
+      ...project,
+      cases: updateAt(project.cases, caseIndex, {
+        ...activeCase,
+        ...assignments,
+      }),
+    });
+  }
+  function addPatternNodal(node?: string) {
+    if (!activePattern) {
+      fail("Define and select a load pattern first.");
+      return;
+    }
+    const target =
+      node ??
+      nodeNames.find((n) => !activePattern.loads.some((l) => l.node === n));
+    if (!target) {
+      fail("Create a node or select a node with an existing pattern load.");
+      return;
+    }
+    if (!activePattern.loads.some((l) => l.node === target))
+      patchPatternAssignments({
+        ...activePattern,
+        loads: [
+          ...activePattern.loads,
+          { node: target, values: Array(ndf).fill(0) },
+        ],
+      });
+    setPage("patterns");
+  }
+  function addPatternMember(member?: string) {
+    if (!activePattern) {
+      fail("Define and select a load pattern first.");
+      return;
+    }
+    const target =
+      member ??
+      (selection?.kind === "element"
+        ? selection.name
+        : project.beams.find((b) => (b.transf_type ?? "Linear") === "Linear")
+            ?.name);
+    if (!target) {
+      fail("Define or select a Linear frame member.");
+      return;
+    }
+    if (
+      (project.beams.find((b) => b.name === target)?.transf_type ??
+        "Linear") !== "Linear"
+    ) {
+      fail("Uniform loads require a Linear member transformation.");
+      return;
+    }
+    patchPatternAssignments({
+      ...activePattern,
+      member_loads: [
+        ...(activePattern.member_loads ?? []),
+        {
+          member: target,
+          coordinate_system: "global",
+          values: Array(ndm).fill(0),
+        },
+      ],
+    });
+    setPage("patterns");
+  }
+  function assignPatternMember(member: string) {
+    if (activePattern?.member_loads?.some((l) => l.member === member))
+      setPage("patterns");
+    else addPatternMember(member);
+  }
+  function openPatternDialog(name?: string) {
+    setPatternDialogName(name);
+    setDialog("pattern");
+  }
+  function openCaseDialog(name?: string) {
+    setCaseDialogName(name);
+    setDialog("case");
+  }
+  function patchMemberProperty(member: Beam, changes: Partial<Beam>) {
+    try {
+      edit(replaceMember(project, member.name, { ...member, ...changes }));
+    } catch (e) {
+      fail(e);
+    }
+  }
   function editObject(s: Selection) {
     choose(s);
     setPage(s.kind === "node" ? "nodes" : "members");
+    if (s.kind === "element") {
+      setMemberDialogName(s.name);
+      setDialog("member");
+      return;
+    }
     requestAnimationFrame(() => {
       const label =
         s.kind === "node"
@@ -920,6 +1227,10 @@ export default function App() {
     );
   };
   const addLoad = () => {
+    if (hasPatternFactors(activeCase)) {
+      fail("Assign loads to a reusable load pattern for this case.");
+      return;
+    }
     if (!activeCase) {
       fail("Create a load case first.");
       return;
@@ -949,19 +1260,32 @@ export default function App() {
     });
   const sectionProperties =
     project.dimensionality === "2D Frame"
-      ? (["e_mod", "area", "inertia"] as const)
-      : (["e_mod", "area", "i_y", "inertia", "g_mod", "j_mod"] as const);
+      ? (["e_mod", "area", "inertia", "weight_per_length"] as const)
+      : ([
+          "e_mod",
+          "area",
+          "i_y",
+          "inertia",
+          "g_mod",
+          "j_mod",
+          "weight_per_length",
+        ] as const);
   const sectionHeaders =
     project.dimensionality === "2D Frame"
-      ? ["E", "A", "I"]
-      : ["E", "A", "Iy", "Iz", "G", "J"];
+      ? ["E", "A", "I", "Weight/L"]
+      : ["E", "A", "Iy", "Iz", "G", "J", "Weight/L"];
   const counts: Record<Page, number> = {
     nodes: project.nodes.length,
     sections: project.sections.length,
     members: project.beams.length,
     supports: project.supports.length,
     loads: project.cases.length,
+    patterns: patterns.length,
     combinations: project.combinations?.length ?? 0,
+    dynamics:
+      (project.mass_sources?.length ?? 0) +
+      (project.modal_cases?.length ?? 0) +
+      (project.response_spectrum_cases?.length ?? 0),
     results: result?.steps.length || 0,
   };
   const action =
@@ -974,14 +1298,168 @@ export default function App() {
           : page === "supports"
             ? addSupport
             : page === "loads"
-              ? addLoad
-              : page === "combinations" && project.cases.length
-                ? () => {
-                    setCombinationName(undefined);
-                    setDialog("combination");
-                  }
-                : undefined;
+              ? activeCase && !hasPatternFactors(activeCase)
+                ? addLoad
+                : undefined
+              : page === "patterns"
+                ? activePattern
+                  ? () => addPatternNodal()
+                  : undefined
+                : page === "combinations" && project.cases.length
+                  ? () => {
+                      setCombinationName(undefined);
+                      setDialog("combination");
+                    }
+                  : undefined;
 
+  function renderAssignments(
+    owner: LoadAssignments,
+    patch: (owner: LoadAssignments) => void,
+    addMember: () => void,
+  ) {
+    return (
+      <>
+        <Table heads={["Node", ...loadLabels(project.dimensionality), ""]}>
+          {owner.loads.map((l, i) => (
+            <tr key={i}>
+              <td>
+                <Dropdown
+                  label={"Load " + i + " node"}
+                  value={l.node}
+                  options={nodeNames}
+                  onChange={(node) =>
+                    patch({
+                      ...owner,
+                      loads: updateAt(owner.loads, i, { ...l, node }),
+                    })
+                  }
+                />
+              </td>
+              {l.values.map((v, j) => (
+                <td key={j}>
+                  <Numeric
+                    onInvalid={numericError}
+                    label={
+                      l.node +
+                      " " +
+                      loadLabels(project.dimensionality)[j] +
+                      (owner.loads.filter((o) => o.node === l.node).length > 1
+                        ? " row " + (i + 1)
+                        : "")
+                    }
+                    value={v}
+                    onChange={(x) =>
+                      patch({
+                        ...owner,
+                        loads: updateAt(owner.loads, i, {
+                          ...l,
+                          values: updateAt(l.values, j, x),
+                        }),
+                      })
+                    }
+                  />
+                </td>
+              ))}
+              <td>
+                <Delete
+                  label={"load " + l.node}
+                  action={() =>
+                    patch({ ...owner, loads: removeAt(owner.loads, i) })
+                  }
+                />
+              </td>
+            </tr>
+          ))}
+        </Table>
+        <div className="member-load-heading">
+          <div>
+            <strong>Uniform member loads</strong>
+            <span>Global force per unit length · additive rows</span>
+          </div>
+          <button className="add" onClick={addMember}>
+            + Uniform member load
+          </button>
+        </div>
+        <p className="table-note">
+          Global coordinates{" "}
+          {project.dimensionality === "2D Frame"
+            ? "X, Z (Z is native OpenSees y)"
+            : "X, Y, Z"}
+          . Signed force/length, not total force. Uniform loads require Linear
+          members. Viewport arrows currently show nodal loads only.
+        </p>
+        <Table
+          heads={[
+            "Member",
+            ...axes(project.dimensionality).map((axis) => "w" + axis),
+            "",
+          ]}
+        >
+          {(owner.member_loads ?? []).map((l, i) => (
+            <tr key={i}>
+              <td>
+                <Dropdown
+                  label={"Member load " + (i + 1) + " member"}
+                  value={l.member}
+                  options={project.beams
+                    .filter(
+                      (b) =>
+                        (b.transf_type ?? "Linear") === "Linear" ||
+                        b.name === l.member,
+                    )
+                    .map((b) => b.name)}
+                  onChange={(member) =>
+                    patch({
+                      ...owner,
+                      member_loads: updateAt(owner.member_loads ?? [], i, {
+                        ...l,
+                        member,
+                      }),
+                    })
+                  }
+                />
+              </td>
+              {l.values.map((v, j) => (
+                <td key={j}>
+                  <Numeric
+                    label={
+                      l.member +
+                      " UDL " +
+                      axes(project.dimensionality)[j] +
+                      " row " +
+                      (i + 1)
+                    }
+                    value={v}
+                    onInvalid={numericError}
+                    onChange={(x) =>
+                      patch({
+                        ...owner,
+                        member_loads: updateAt(owner.member_loads ?? [], i, {
+                          ...l,
+                          values: updateAt(l.values, j, x),
+                        }),
+                      })
+                    }
+                  />
+                </td>
+              ))}
+              <td>
+                <Delete
+                  label={"member load " + (i + 1)}
+                  action={() =>
+                    patch({
+                      ...owner,
+                      member_loads: removeAt(owner.member_loads ?? [], i),
+                    })
+                  }
+                />
+              </td>
+            </tr>
+          ))}
+        </Table>
+      </>
+    );
+  }
   function renderEditor() {
     if (page === "nodes")
       return (
@@ -1023,24 +1501,7 @@ export default function App() {
               <td>
                 <Delete
                   label={n.name}
-                  action={() => {
-                    if (
-                      project.beams.some(
-                        (b) => b.start === n.name || b.end === n.name,
-                      ) ||
-                      project.supports.some((s) => s.node === n.name) ||
-                      project.cases.some((c) =>
-                        c.loads.some((l) => l.node === n.name),
-                      )
-                    ) {
-                      fail(
-                        "Remove members, supports and loads referencing this node first.",
-                      );
-                      return;
-                    }
-                    edit({ ...project, nodes: removeAt(project.nodes, i) });
-                    setSelection(null);
-                  }}
+                  action={() => deleteObject({ kind: "node", name: n.name })}
                 />
               </td>
             </tr>
@@ -1064,7 +1525,7 @@ export default function App() {
                   <Numeric
                     onInvalid={numericError}
                     label={s.name + " " + sectionHeaders[j]}
-                    value={s[key]}
+                    value={key === "weight_per_length" ? (s[key] ?? 0) : s[key]}
                     onChange={(v) => patchSection(i, key, v)}
                   />
                 </td>
@@ -1092,7 +1553,17 @@ export default function App() {
       );
     if (page === "members")
       return (
-        <Table heads={["Name", "Start node", "End node", "Section", ""]}>
+        <Table
+          heads={[
+            "Name",
+            "Start node",
+            "End node",
+            "Section",
+            "Transformation",
+            "Angle (rad)",
+            "",
+          ]}
+        >
           {project.beams.map((b, i) => (
             <tr
               key={b.name}
@@ -1114,16 +1585,35 @@ export default function App() {
                   <Dropdown
                     label={b.name + " " + key}
                     value={b[key]}
-                    onChange={(v) =>
-                      edit({
-                        ...project,
-                        beams: updateAt(project.beams, i, { ...b, [key]: v }),
-                      })
-                    }
+                    onChange={(v) => patchMemberProperty(b, { [key]: v })}
                     options={key === "section" ? sectionNames : nodeNames}
                   />
                 </td>
               ))}
+              <td>
+                <Dropdown
+                  label={b.name + " transformation"}
+                  value={b.transf_type ?? "Linear"}
+                  options={transformations}
+                  onChange={(v) =>
+                    patchMemberProperty(b, {
+                      transf_type: v as FrameTransformation,
+                    })
+                  }
+                />
+              </td>
+              <td>
+                {isPlanar ? (
+                  "0"
+                ) : (
+                  <Numeric
+                    label={b.name + " local angle radians"}
+                    value={b.angle ?? 0}
+                    onInvalid={numericError}
+                    onChange={(v) => patchMemberProperty(b, { angle: v })}
+                  />
+                )}
+              </td>
               <td>
                 <Delete
                   label={b.name}
@@ -1191,6 +1681,64 @@ export default function App() {
           ))}
         </Table>
       );
+    if (page === "patterns")
+      return (
+        <>
+          <div className="case-tabs">
+            {patterns.map((p) => (
+              <button
+                key={p.name}
+                className={activePattern?.name === p.name ? "active" : ""}
+                onClick={() => setPatternName(p.name)}
+              >
+                {p.name}
+              </button>
+            ))}
+            <button className="add" onClick={() => openPatternDialog()}>
+              + New pattern
+            </button>
+          </div>
+          {!activePattern ? (
+            <div className="empty">
+              <strong>No load patterns defined</strong>
+              <p>
+                Define reusable nodal and uniform load assignments, then
+                reference them from named static load cases.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="case-name">
+                <span>Pattern name</span>
+                <strong>{activePattern.name}</strong>
+                <button onClick={() => openPatternDialog(activePattern.name)}>
+                  Edit pattern
+                </button>
+                <button
+                  className="danger"
+                  onClick={() => {
+                    try {
+                      edit(deleteLoadPattern(project, activePattern.name));
+                      setPatternName("");
+                    } catch (e) {
+                      fail(e);
+                    }
+                  }}
+                >
+                  Delete pattern
+                </button>
+              </div>
+              <p className="table-note">
+                Explicit load assignments for this reusable pattern. No
+                automatic self-weight is included.
+              </p>
+              {renderAssignments(activePattern, patchPatternAssignments, () =>
+                addPatternMember(),
+              )}
+            </>
+          )}
+        </>
+      );
     if (page === "loads")
       return (
         <>
@@ -1204,11 +1752,11 @@ export default function App() {
                 {c.name}
               </button>
             ))}
-            <button className="add" onClick={addCase}>
+            <button className="add" onClick={() => openCaseDialog()}>
               + New case
             </button>
           </div>
-          {!activeCase && (
+          {!activeCase ? (
             <div className="empty">
               <strong>No load cases defined</strong>
               <p>
@@ -1216,8 +1764,7 @@ export default function App() {
                 analysis.
               </p>
             </div>
-          )}
-          {activeCase && (
+          ) : (
             <>
               <div className="case-name">
                 <span>Case name</span>
@@ -1226,6 +1773,9 @@ export default function App() {
                   value={activeCase.name}
                   onChange={(v) => rename("cases", caseIndex, v)}
                 />
+                <button onClick={() => openCaseDialog(activeCase.name)}>
+                  Edit case definition…
+                </button>
                 <button
                   className="danger"
                   onClick={() => {
@@ -1240,152 +1790,38 @@ export default function App() {
                   Delete case
                 </button>
               </div>
-              <Table
-                heads={["Node", ...loadLabels(project.dimensionality), ""]}
-              >
-                {activeCase.loads.map((l, i) => (
-                  <tr key={i}>
-                    <td>
-                      <Dropdown
-                        label={"Load " + i + " node"}
-                        value={l.node}
-                        options={nodeNames.filter(
-                          (n) =>
-                            n === l.node ||
-                            !activeCase.loads.some((o) => o.node === n),
-                        )}
-                        onChange={(node) =>
-                          edit({
-                            ...project,
-                            cases: updateAt(project.cases, caseIndex, {
-                              ...activeCase,
-                              loads: updateAt(activeCase.loads, i, {
-                                ...l,
-                                node,
-                              }),
-                            }),
-                          })
-                        }
-                      />
-                    </td>
-                    {l.values.map((v, j) => (
-                      <td key={j}>
-                        <Numeric
-                          onInvalid={numericError}
-                          label={
-                            l.node + " " + loadLabels(project.dimensionality)[j]
-                          }
-                          value={v}
-                          onChange={(x) =>
-                            edit({
-                              ...project,
-                              cases: updateAt(project.cases, caseIndex, {
-                                ...activeCase,
-                                loads: updateAt(activeCase.loads, i, {
-                                  ...l,
-                                  values: updateAt(l.values, j, x),
-                                }),
-                              }),
-                            })
-                          }
-                        />
-                      </td>
-                    ))}
-                    <td>
-                      <Delete
-                        label={"load " + l.node}
-                        action={() =>
-                          edit({
-                            ...project,
-                            cases: updateAt(project.cases, caseIndex, {
-                              ...activeCase,
-                              loads: removeAt(activeCase.loads, i),
-                            }),
-                          })
-                        }
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </Table>
-              <div className="member-load-heading">
-                <div>
-                  <strong>Uniform member loads</strong>
-                  <span>Global force per unit length · additive rows</span>
-                </div>
-                <button className="add" onClick={() => addMemberLoad()}>
-                  + Uniform member load
-                </button>
-              </div>
-              <p className="table-note">
-                Global coordinates{" "}
-                {project.dimensionality === "2D Frame"
-                  ? "X, Z (Z is native OpenSees y)"
-                  : "X, Y, Z"}
-                . Values are signed force/length, not total force. Member loads
-                are listed here; viewport arrows currently show nodal loads
-                only.
-              </p>
-              <Table
-                heads={[
-                  "Member",
-                  ...axes(project.dimensionality).map((axis) => "w" + axis),
-                  "",
-                ]}
-              >
-                {(activeCase.member_loads ?? []).map((l, i) => (
-                  <tr key={i}>
-                    <td>
-                      <Dropdown
-                        label={"Member load " + (i + 1) + " member"}
-                        value={l.member}
-                        options={project.beams.map((b) => b.name)}
-                        onChange={(member) =>
-                          patchMemberLoads(
-                            updateAt(activeCase.member_loads ?? [], i, {
-                              ...l,
-                              member,
-                            }),
-                          )
-                        }
-                      />
-                    </td>
-                    {l.values.map((v, j) => (
-                      <td key={j}>
-                        <Numeric
-                          label={
-                            l.member +
-                            " UDL " +
-                            axes(project.dimensionality)[j] +
-                            " row " +
-                            (i + 1)
-                          }
-                          value={v}
-                          onInvalid={numericError}
-                          onChange={(x) =>
-                            patchMemberLoads(
-                              updateAt(activeCase.member_loads ?? [], i, {
-                                ...l,
-                                values: updateAt(l.values, j, x),
-                              }),
-                            )
-                          }
-                        />
-                      </td>
-                    ))}
-                    <td>
-                      <Delete
-                        label={"member load " + (i + 1)}
-                        action={() =>
-                          patchMemberLoads(
-                            removeAt(activeCase.member_loads ?? [], i),
-                          )
-                        }
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </Table>
+              {hasPatternFactors(activeCase) ? (
+                <>
+                  <p className="table-note">
+                    Reusable pattern factors applied in this static case. Assign
+                    loads under Load patterns; this case cannot mix inline
+                    assignments.
+                  </p>
+                  <Table heads={["Load pattern", "Scale factor"]}>
+                    {Object.entries(activeCase.pattern_factors ?? {}).map(
+                      ([name, value]) => (
+                        <tr key={name}>
+                          <td>{name}</td>
+                          <td>{fmt(value)}</td>
+                        </tr>
+                      ),
+                    )}
+                  </Table>
+                </>
+              ) : (
+                <>
+                  {patterns.length > 0 && (
+                    <p className="table-note">
+                      Legacy inline case, or an empty case. Define pattern
+                      factors using Edit case definition when no inline
+                      assignments are present.
+                    </p>
+                  )}
+                  {renderAssignments(activeCase, patchCaseAssignments, () =>
+                    addMemberLoad(),
+                  )}
+                </>
+              )}
             </>
           )}
         </>
@@ -1439,27 +1875,57 @@ export default function App() {
           )}
         </>
       );
+    if (page === "dynamics")
+      return (
+        <DynamicsEditor
+          project={project}
+          tab={dynamicsTab}
+          onTab={setDynamicsTab}
+          onEdit={edit}
+          onError={fail}
+          disabled={running}
+        />
+      );
+    const batchPanel = batch && (
+      <BatchResults
+        batch={batch.response}
+        selected={caseName}
+        onSelect={selectCase}
+      />
+    );
     if (!activeStep)
       return (
-        <div className="empty">
-          <strong>No analysis results</strong>
-          <p>
-            Select a load case and run the static analysis to inspect nodal
-            results.
-          </p>
-        </div>
+        <>
+          {batchPanel}
+          <div className="empty">
+            <strong>
+              {batch?.response.cases.find((c) => c.case_name === caseName)
+                ?.status === "failed"
+                ? "Selected case failed · no results available"
+                : "No analysis results"}
+            </strong>
+            <p>
+              Select a load case and run the static analysis to inspect nodal
+              results.
+            </p>
+          </div>
+        </>
       );
     return (
-      <ResultsTable
-        project={project}
-        result={result!}
-        step={activeStep}
-        stepIndex={step}
-        onSelect={setSelection}
-        selected={selection}
-        onExportCsv={exportResultCsv}
-        onExportRecord={exportAnalysisRecord}
-      />
+      <>
+        {batchPanel}
+        <ResultsTable
+          project={project}
+          result={result!}
+          step={activeStep}
+          stepIndex={step}
+          onSelect={setSelection}
+          selected={selection}
+          onExportCsv={exportResultCsv}
+          onExportRecord={exportAnalysisRecord}
+          onDiagram={() => openMemberDemand()}
+        />
+      </>
     );
   }
   const menus: MenuGroup[] = [
@@ -1583,7 +2049,15 @@ export default function App() {
         [
           {
             label: "Load cases…",
-            onClick: () => setDialog("case"),
+            onClick: () => openCaseDialog(activeCase?.name),
+            disabled: running,
+          },
+          {
+            label: "Load patterns…",
+            onClick: () => {
+              setPage("patterns");
+              openPatternDialog(activePattern?.name);
+            },
             disabled: running,
           },
           {
@@ -1594,6 +2068,27 @@ export default function App() {
               setDialog("combination");
             },
             disabled: running || !project.cases.length,
+          },
+          {
+            label: "Mass sources",
+            onClick: () => {
+              setPage("dynamics");
+              setDynamicsTab("mass");
+            },
+          },
+          {
+            label: "Modal cases",
+            onClick: () => {
+              setPage("dynamics");
+              setDynamicsTab("modal");
+            },
+          },
+          {
+            label: "Response spectra",
+            onClick: () => {
+              setPage("dynamics");
+              setDynamicsTab("spectrum");
+            },
           },
           { label: "Elastic sections", onClick: () => setPage("sections") },
           { label: "Supports", onClick: () => setPage("supports") },
@@ -1611,16 +2106,42 @@ export default function App() {
             disabled: selection?.kind !== "node" || running,
           },
           {
-            label: "Nodal load to selected node",
+            label: "Nodal load to selected node (inline case)",
             onClick: () =>
               selection?.kind === "node" && assignLoad(selection.name),
-            disabled: selection?.kind !== "node" || running,
+            disabled:
+              selection?.kind !== "node" ||
+              running ||
+              hasPatternFactors(activeCase),
           },
           {
-            label: "Global UDL to selected member",
+            label: "Global UDL to selected member (inline case)",
             onClick: () =>
               selection?.kind === "element" && assignMemberLoad(selection.name),
-            disabled: selection?.kind !== "element" || running,
+            disabled:
+              selection?.kind !== "element" ||
+              running ||
+              hasPatternFactors(activeCase),
+          },
+        ],
+        [
+          {
+            label:
+              "Nodal load to active pattern" +
+              (activePattern ? " · " + activePattern.name : ""),
+            onClick: () =>
+              selection?.kind === "node" && addPatternNodal(selection.name),
+            disabled: !activePattern || selection?.kind !== "node" || running,
+          },
+          {
+            label:
+              "Global UDL to active pattern" +
+              (activePattern ? " · " + activePattern.name : ""),
+            onClick: () =>
+              selection?.kind === "element" &&
+              assignPatternMember(selection.name),
+            disabled:
+              !activePattern || selection?.kind !== "element" || running,
           },
         ],
       ],
@@ -1635,6 +2156,11 @@ export default function App() {
             disabled: running,
           },
           {
+            label: "Set Load Cases to Run…",
+            onClick: () => setDialog("batch"),
+            disabled: running || !project.cases.length,
+          },
+          {
             label: "Run analysis",
             onClick: () => void analyze(),
             disabled: running || !activeCase,
@@ -1646,7 +2172,7 @@ export default function App() {
           {
             label: "Results",
             onClick: () => setPage("results"),
-            disabled: !result,
+            disabled: !result && !batch,
           },
         ],
       ],
@@ -1665,6 +2191,11 @@ export default function App() {
             onClick: () => setShowDeformed((v) => !v),
             disabled: !result,
             checked: showDeformed && !!result,
+          },
+          {
+            label: "Show member force diagram…",
+            onClick: () => openMemberDemand(),
+            disabled: !result || selection?.kind !== "element",
           },
         ],
       ],
@@ -1793,10 +2324,20 @@ export default function App() {
             onChange={(v) => {
               if (running) return;
               if (
+                (project.mass_sources?.length ?? 0) ||
+                (project.modal_cases?.length ?? 0) ||
+                (project.response_spectrum_cases?.length ?? 0)
+              ) {
+                fail(
+                  "Dimension conversion is unavailable while mass, modal or spectrum definitions exist. Revise those definitions first.",
+                );
+                return;
+              }
+              if (
                 project.dimensionality === "3D Frame" &&
                 v === "2D Frame" &&
                 !window.confirm(
-                  "Convert to XZ plane? Out-of-plane geometry and values will be discarded.",
+                  "Convert to XZ plane? Out-of-plane geometry, load components and 3D local angles will be discarded.",
                 )
               )
                 return;
@@ -2058,9 +2599,14 @@ export default function App() {
               onSelect={choose}
               onContextMenu={openContext}
               supports={project.supports}
-              loads={activeCase?.loads}
+              loads={
+                page === "patterns" ? activePattern?.loads : appliedLoads?.loads
+              }
               showDeformed={
-                showDeformed && !!result && activeDrawMode === "select"
+                showDeformed &&
+                !!result &&
+                activeDrawMode === "select" &&
+                page !== "patterns"
               }
               showNodes={showNodes}
               draw={drawSettings}
@@ -2072,15 +2618,23 @@ export default function App() {
             <span>
               <i className="legend base" /> Undeformed
             </span>
-            {result && showDeformed && activeDrawMode === "select" && (
-              <span>
-                <i className="legend deform" /> Deformed · ×{scale}
-              </span>
-            )}
+            {result &&
+              showDeformed &&
+              activeDrawMode === "select" &&
+              page !== "patterns" && (
+                <span>
+                  <i className="legend deform" /> Deformed · ×{scale}
+                </span>
+              )}
             <span>
               <i className="legend selected" /> Selection
             </span>
             <span className="right">
+              {page === "patterns" && activePattern
+                ? "Pattern " + activePattern.name + " · "
+                : activeCase
+                  ? "Case " + activeCase.name + " · "
+                  : ""}
               {project.units} · {project.nodes.length} nodes ·{" "}
               {project.beams.length} members
             </span>
@@ -2098,7 +2652,7 @@ export default function App() {
                   onClick={action}
                 >
                   +{" "}
-                  {page === "loads"
+                  {page === "loads" || page === "patterns"
                     ? "Nodal load"
                     : page === "members"
                       ? "Member"
@@ -2180,6 +2734,7 @@ export default function App() {
               </button>
               <button
                 role="menuitem"
+                disabled={hasPatternFactors(activeCase)}
                 onClick={() => {
                   assignLoad(context.selection.name);
                   setContext(null);
@@ -2197,6 +2752,7 @@ export default function App() {
           {context.selection.kind === "element" && (
             <button
               role="menuitem"
+              disabled={hasPatternFactors(activeCase)}
               onClick={() => {
                 assignMemberLoad(context.selection.name);
                 setContext(null);
@@ -2208,6 +2764,30 @@ export default function App() {
               )
                 ? "Edit global UDL"
                 : "Assign global UDL"}
+            </button>
+          )}
+          {activePattern && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                if (context.selection.kind === "node")
+                  addPatternNodal(context.selection.name);
+                else assignPatternMember(context.selection.name);
+                setContext(null);
+              }}
+            >
+              ↓ Assign load to pattern {activePattern.name}
+            </button>
+          )}
+          {result && context.selection.kind === "element" && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                openMemberDemand(context.selection.name);
+                setContext(null);
+              }}
+            >
+              ≋ Show member force diagram
             </button>
           )}
           {result && (
@@ -2236,24 +2816,105 @@ export default function App() {
       {dialog === "case" && (
         <LoadCaseDialog
           cases={project.cases}
-          initialCaseName={activeCase?.name}
+          patterns={patterns}
+          initialCaseName={caseDialogName}
+          onCancel={() => setDialog(null)}
+          onCommit={({ originalName, name, patternFactors }) => {
+            try {
+              if (
+                allAnalysisCaseNames(project).some(
+                  (n) => n === name && n !== originalName,
+                )
+              )
+                throw Error(
+                  "Static, modal and spectrum case names must be unique together.",
+                );
+              let next = project;
+              if (originalName) {
+                next = renameLoadCase(project, originalName, name);
+                next = {
+                  ...next,
+                  cases: next.cases.map((c) =>
+                    c.name === name
+                      ? c.pattern_factors === undefined &&
+                        !Object.keys(patternFactors).length
+                        ? c
+                        : { ...c, pattern_factors: patternFactors }
+                      : c,
+                  ),
+                };
+              } else
+                next = {
+                  ...project,
+                  cases: [
+                    ...project.cases,
+                    {
+                      name,
+                      loads: [],
+                      ...(Object.keys(patternFactors).length
+                        ? { pattern_factors: patternFactors }
+                        : {}),
+                    },
+                  ],
+                };
+              edit(next, { caseName: name });
+              setDialog(null);
+              setPage("loads");
+            } catch (e) {
+              return e instanceof Error ? e.message : String(e);
+            }
+          }}
+        />
+      )}
+      {dialog === "pattern" && (
+        <LoadPatternDialog
+          patterns={patterns}
+          initialName={patternDialogName}
           onCancel={() => setDialog(null)}
           onCommit={({ originalName, name }) => {
-            if (originalName) {
-              const i = project.cases.findIndex((c) => c.name === originalName);
-              if (i >= 0) rename("cases", i, name);
-            } else {
-              edit(
-                {
-                  ...project,
-                  cases: [...project.cases, { name, loads: [] }],
-                },
-                { caseName: name },
-              );
+            try {
+              const next = originalName
+                ? renameLoadPattern(project, originalName, name)
+                : {
+                    ...project,
+                    load_patterns: [...patterns, { name, loads: [] }],
+                  };
+              edit(next);
+              setPatternName(name);
+              setDialog(null);
+              setPage("patterns");
+            } catch (e) {
+              fail(e);
             }
-            setDialog(null);
-            setPage("loads");
           }}
+        />
+      )}
+      {dialog === "member" && memberDialog && (
+        <FrameMemberDialog
+          member={memberDialog}
+          dimension={project.dimensionality}
+          nodeNames={nodeNames}
+          sectionNames={sectionNames}
+          onCancel={() => setDialog(null)}
+          onCommit={(next) => {
+            try {
+              edit(replaceMember(project, memberDialog.name, next));
+              setSelection({ kind: "element", name: next.name });
+              setDialog(null);
+              return undefined;
+            } catch (e) {
+              return e instanceof Error ? e.message : String(e);
+            }
+          }}
+        />
+      )}
+      {dialog === "batch" && (
+        <CaseBatchDialog
+          project={project}
+          currentCase={caseName}
+          initialSteps={steps}
+          onRun={(options) => void runBatch(options)}
+          onCancel={() => setDialog(null)}
         />
       )}
       {dialog === "analysis" && (
@@ -2303,6 +2964,18 @@ export default function App() {
           onOpen={openSnapshot}
         />
       )}
+      {dialog === "demand" && result && demandMember && (
+        <DemandDialog
+          document={projectDocument}
+          result={result}
+          member={demandMember}
+          stepIndex={step}
+          onClose={() => {
+            setDialog(null);
+            setDemandMember(null);
+          }}
+        />
+      )}
       {error && (
         <div className="error-banner" role="alert">
           <div>
@@ -2342,6 +3015,7 @@ function ResultsTable({
   selected,
   onExportCsv,
   onExportRecord,
+  onDiagram,
 }: {
   project: Project;
   result: Result;
@@ -2351,6 +3025,7 @@ function ResultsTable({
   selected: Selection | null;
   onExportCsv: (kind: ResultKind) => void;
   onExportRecord: () => void;
+  onDiagram: () => void;
 }) {
   const [kind, setKind] = useState<ResultKind>("displacements");
   const hasMember =
@@ -2398,6 +3073,17 @@ function ResultsTable({
           Export CSV
         </button>
         <button onClick={onExportRecord}>Analysis JSON</button>
+        <button
+          disabled={selected?.kind !== "element"}
+          title={
+            selected?.kind !== "element"
+              ? "Select a member in the viewport or end action table"
+              : undefined
+          }
+          onClick={onDiagram}
+        >
+          Member diagram
+        </button>
       </div>
       <div className="result-convention">
         {result.case_name} · recorded step {stepIndex + 1} ·{" "}
@@ -2518,6 +3204,10 @@ function Inspector({
           <dd>{member.end}</dd>
           <dt>Section</dt>
           <dd>{member.section}</dd>
+          <dt>Transformation</dt>
+          <dd>{member.transf_type ?? "Linear"}</dd>
+          <dt>Local angle (rad)</dt>
+          <dd>{fmt(member.angle ?? 0)}</dd>
         </dl>
         {actions && (
           <>

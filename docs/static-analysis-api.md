@@ -123,7 +123,7 @@ implying a capacity check or any project-specific code provision.
 ## Model revisions versus run inputs
 
 `ModelInput` is the validated model-only JSON schema. It contains geometry,
-section properties, connectivity, supports, all named load case assignments,
+section properties, connectivity, supports, reusable load patterns, named load case assignments,
 and optional named combination *definitions*. It contains neither
 `case_name` nor `steps`, never solves a model, and never stores results.
 Use the model-document canonical serialization and fingerprint for revision
@@ -141,6 +141,22 @@ definition and reference but does not require minimum entity counts or
 restraints. `AnalyzeRequest` retains strict required geometry, section,
 member, support and case counts and at least one restrained DOF. A consistent
 draft is not a solve-ready or stable structural model.
+
+A model may contain up to 50 named `load_patterns`, each with `name`,
+`loads` and `member_loads` (the assignment arrays default to empty). Each
+`CaseInput` may specify a `pattern_factors` map of up to 50 existing pattern
+names to finite signed numbers. A nonempty map cannot be mixed with nonempty
+legacy inline loads. Reference, vector-dimension and effective-load finiteness
+validation applies to all definitions and cases, including unused patterns.
+At most 10,000 stored nodal/member assignments are allowed across patterns
+and inline cases. Duplicate assignments to a target add. Pattern keys are
+processed in sorted name order to preserve deterministic load arithmetic when
+the equivalent JSON mapping is reordered.
+
+A case applies all of its effective loads simultaneously before native
+analysis, unlike a response combination. No code-specific factors, load
+types, or self-weight assignments are inferred. See
+[the headless load-pattern example](headless-studio.md#reusable-load-patterns-and-simultaneous-load-cases).
 
 A user may optionally define signed static load combinations in the model:
 
@@ -164,7 +180,69 @@ state, safety check or design compliance**. A combination definition is
 not an execution request: `/api/analyze` still solves only the selected
 independent static case. No analysis results are stored in model revisions.
 
-Canonical validated requests now include the optional combination list
-(default `[]`). Their SHA-256 algorithm remains unchanged; historical
+Canonical validated requests include optional pattern and combination lists
+(default `[]`) and per-case pattern maps (default `{}`). Their SHA-256 algorithm remains unchanged; historical
 hashes and their original canonical bytes, if saved under an earlier schema,
 remain the record of those runs.
+
+### Section-force diagrams from a converged step
+
+`POST /api/member-demands` derives cut forces along a selected standard linear
+elastic beam without running another analysis or saving any model revision or
+result. It reconstructs the source model and the actual selected case's global
+uniform member load through the same named builder used by the native solver.
+The uniform load is scaled to the recorded step of the native static
+load-control schedule.
+
+Pass the exact original validated `AnalyzeRequest`, the returned
+`AnalysisProvenance`, the selected beam name, the **one-based** step number,
+the corresponding load factor (step / request.steps for this solver), and
+that step's native `member_forces[member]`. Optional normalized stations are
+in [0, 1] (maximum 201, default 21 equally spaced).
+
+Python example, using a previously saved native request and result JSON
+(no solver execution or browser):
+
+```python
+from pathlib import Path
+
+from osmg.app.schemas import AnalyzeRequest, AnalyzeResponse
+from osmg.app.member_demands import MemberDemandRequest, derive_member_demands
+
+request = AnalyzeRequest.model_validate_json(Path("request.json").read_text())
+response = AnalyzeResponse.model_validate_json(Path("result.json").read_text())
+member = request.beams[0].name
+step_number = request.steps
+assert response.provenance is not None
+source = MemberDemandRequest(
+    request=request,
+    provenance=response.provenance,
+    member=member,
+    step_number=step_number,
+    load_factor=step_number / request.steps,
+    end_actions=response.steps[step_number - 1].member_forces[member],
+    stations=[0.0, 0.25, 0.5, 0.75, 1.0],
+)
+diagram = derive_member_demands(source)
+print(diagram.model_dump_json(indent=2))
+```
+
+The HTTP JSON body is exactly `source.model_dump(mode="json")`. Response
+fields identify the source run and request hash, case, member, step, load
+factor, model units, physical member length, local uniform-load vector,
+component labels, sample positions and values, and each component's signed
+minimum and maximum with governing normalized station and physical distance.
+Extrema are computed analytically rather than estimated only from displayed
+samples.
+
+Cut resultants act on the left-hand portion from end i; positive local Fx is
+tension. These are not native nodal-end resisting action signs. Forces,
+moments and line-load intensities use the declared model's consistent units.
+The supported domain is a standard elastic beam with Linear transformation,
+zero rigid offsets, full-span constant member loads only (nodal loads are
+allowed), and a converged native static load-control step. Unsupported
+element geometry/loading, hash mismatch, invalid step and inconsistent
+end-force equilibrium are rejected. The returned provenance establishes
+input consistency, not cryptographic authentication: callers must supply the
+actual unmodified native result. This is postprocessing, not another solve,
+nor a design check, capacity ratio or stress calculation.

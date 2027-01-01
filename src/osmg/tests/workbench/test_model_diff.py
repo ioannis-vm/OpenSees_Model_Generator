@@ -220,3 +220,74 @@ def test_2d_coordinates_xz_and_inert_script_payload(tmp_path: Path) -> None:
     )
     assert '</script><script>alert(1)' not in html
     assert '\\u003c/script>' in html
+
+
+def test_pattern_assignment_diff_rows_keep_pattern_and_target_identity() -> None:
+    before, after = _models()
+    before['load_patterns'] = [
+        {
+            'name': 'G',
+            'loads': [
+                {'node': 'A1', 'values': [0, 0, -1000, 0, 0, 0]},
+                {'node': 'B1', 'values': [0, 0, -2000, 0, 0, 0]},
+            ],
+            'member_loads': [
+                {
+                    'member': 'Beam-AB',
+                    'coordinate_system': 'global',
+                    'values': [0, 0, -3],
+                },
+            ],
+        },
+        {
+            'name': 'W',
+            'loads': [
+                {'node': 'A1', 'values': [100, 0, 0, 0, 0, 0]},
+                {'node': 'B1', 'values': [200, 0, 0, 0, 0, 0]},
+            ],
+        },
+    ]
+    after['load_patterns'] = [
+        {
+            'name': 'G',
+            'loads': [
+                {'node': 'A1', 'values': [0, 0, -1500, 0, 0, 0]},
+                {'node': 'C2', 'values': [0, 0, -2500, 0, 0, 0]},
+            ],
+            'member_loads': [
+                {
+                    'member': 'Beam-AB',
+                    'coordinate_system': 'global',
+                    'values': [0, 0, -4],
+                },
+            ],
+        },
+        {'name': 'W', 'loads': list(reversed(before['load_patterns'][1]['loads']))},
+    ]
+    before['cases'] = [
+        {'name': 'Gravity', 'pattern_factors': {'G': 1.0}},
+        {'name': 'Wind', 'pattern_factors': {'W': 1.0}},
+    ]
+    after['cases'] = [
+        {'name': 'Gravity', 'pattern_factors': {'G': 1.1}},
+        {'name': 'Wind', 'pattern_factors': {'W': 1.0}},
+    ]
+    rows = {
+        (row['category'], row['identity'], row['field']): row
+        for row in build_model_diff(before, after)['rows']
+    }
+    changed = rows['Pattern nodal loads', 'G → A1', 'assignments']
+    assert changed['status'] == 'changed'
+    assert '-1000.0' in changed['before']
+    assert '-1500.0' in changed['after']
+    assert (
+        rows['Pattern nodal loads', 'G → B1', 'assignments']['status'] == 'removed'
+    )
+    assert rows['Pattern nodal loads', 'G → C2', 'assignments']['status'] == 'added'
+    assert (
+        rows['Pattern nodal loads', 'W', 'assignment order']['status'] == 'reordered'
+    )
+    member = rows['Pattern member loads', 'G → Beam-AB', 'assignments']
+    assert member['status'] == 'changed'
+    assert '"values": [0.0, 0.0, -4.0]' in member['after']
+    assert rows['Load cases', 'Gravity', 'pattern_factors']['after'] == '{"G": 1.1}'

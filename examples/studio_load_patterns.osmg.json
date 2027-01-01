@@ -1,0 +1,133 @@
+{
+  "format": "osmg-studio",
+  "version": 1,
+  "project": {
+    "name": "Reusable load pattern cantilever",
+    "dimensionality": "2D Frame",
+    "units": "N-m",
+    "nodes": [
+      {
+        "name": "N1",
+        "coordinates": [
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "name": "N2",
+        "coordinates": [
+          0.0,
+          3.0
+        ]
+      }
+    ],
+    "sections": [
+      {
+        "name": "S1",
+        "e_mod": 200000000000.0,
+        "area": 0.02,
+        "inertia": 4e-05
+      }
+    ],
+    "beams": [
+      {
+        "name": "B1",
+        "start": "N1",
+        "end": "N2",
+        "section": "S1"
+      }
+    ],
+    "supports": [
+      {
+        "node": "N1",
+        "dofs": [
+          true,
+          true,
+          true
+        ]
+      }
+    ],
+    "cases": [
+      {
+        "name": "Gravity",
+        "pattern_factors": {
+          "D": 1.0
+        }
+      },
+      {
+        "name": "Wind",
+        "pattern_factors": {
+          "W": 1.0
+        }
+      },
+      {
+        "name": "Concurrent",
+        "pattern_factors": {
+          "D": 1.2,
+          "W": 0.5
+        }
+      }
+    ],
+    "load_patterns": [
+      {
+        "name": "D",
+        "loads": [
+          {
+            "node": "N2",
+            "values": [
+              0.0,
+              -5000.0,
+              0.0
+            ]
+          }
+        ],
+        "member_loads": [
+          {
+            "member": "B1",
+            "coordinate_system": "global",
+            "values": [
+              0.0,
+              -1000.0
+            ]
+          }
+        ]
+      },
+      {
+        "name": "W",
+        "loads": [
+          {
+            "node": "N2",
+            "values": [
+              20000.0,
+              0.0,
+              0.0
+            ]
+          }
+        ],
+        "member_loads": [
+          {
+            "member": "B1",
+            "coordinate_system": "global",
+            "values": [
+              1000.0,
+              0.0
+            ]
+          }
+        ]
+      }
+    ],
+    "combinations": [
+      {
+        "name": "Compare linear result",
+        "factors": {
+          "Gravity": 1.2,
+          "Wind": 0.5
+        }
+      }
+    ]
+  },
+  "analysis": {
+    "caseName": "Concurrent",
+    "steps": 2
+  }
+}

@@ -54,6 +54,7 @@ jobs:
           done
           curl --fail --silent http://127.0.0.1:8765/api/health
           npm --prefix app run test:browser
+          npm --prefix app run test:batch
       - name: Verify immutable model revision workflow
         run: |
           python -m osmg.app --ui-directory app/dist --project-store "$RUNNER_TEMP/osmg-studio-revisions.sqlite3" > /tmp/osmg-version-store.log 2>&1 &

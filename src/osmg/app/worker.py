@@ -15,6 +15,7 @@ from osmg.app.schemas import (
     AnalyzeRequest,
     AnalyzeResponse,
     MemberEndActions,
+    ModelInput,
     RenderElement,
     RenderModel,
     RenderNode,
@@ -32,23 +33,31 @@ class InvalidModelError(ValueError):
     """Validation error from the model builder, without native file paths."""
 
 
-def _build(request: AnalyzeRequest) -> ModelBuilder:
+def _build(request: ModelInput) -> ModelBuilder:
     builder = ModelBuilder(request.name, request.dimensionality, units=request.units)
     for node in request.nodes:
         builder.node(node.name, *node.coordinates)
     for section in request.sections:
         builder.elastic_section(**section.model_dump())
     for beam in request.beams:
-        builder.beam(beam.name, beam.start, beam.end, beam.section)
+        builder.beam(
+            beam.name,
+            beam.start,
+            beam.end,
+            beam.section,
+            transf_type=beam.transf_type,
+            angle=beam.angle,
+        )
     for support in request.supports:
         builder.fix(support.node, *support.dofs)
     for case in request.cases:
         builder.static_case(case.name)
-        for load in case.loads:
-            builder.nodal_load(case.name, load.node, *load.values)  # noqa: PD011
-        for member_load in case.member_loads:
-            # The request schema permits only explicit global uniform loads.
-            builder.member_udl(case.name, member_load.member, *member_load.values)  # noqa: PD011
+        nodal_loads, member_loads = request.resolved_case_loads(case)
+        for name, values in nodal_loads.items():
+            builder.nodal_load(case.name, name, *values)
+        for name, values in member_loads.items():
+            # Effective uniform pattern load vectors are in global axes.
+            builder.member_udl(case.name, name, *values)
     return builder
 
 

@@ -1,0 +1,32 @@
+/* Scoped, compact engineering result display; no global component overrides. */
+.md-card{min-width:0;width:100%;border:1px solid #d6e2e9;border-radius:7px;background:#f9fbfd;color:#25384a;padding:12px;box-shadow:0 1px 4px #213c5410}
+.md-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.md-eyebrow{font-size:10px;font-weight:750;letter-spacing:.095em;color:#62798d}
+.md-header h3{margin:3px 0 0;font-size:19px;line-height:1.25;font-weight:770;overflow-wrap:anywhere}
+.md-header-sub{font-weight:550;color:#647b8f}.md-native{font-size:11px;background:#e8f5ef;border:1px solid #b7dcd2;border-radius:4px;color:#106f61;padding:4px 7px}
+.md-source{display:flex;flex-wrap:wrap;gap:6px 12px;color:#5c7185;font-size:11px;padding:7px 0;border-block:1px solid #dce6ec}
+.md-source b{color:#25384a;font-weight:660}.md-controls{display:flex;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:10px 0}
+.md-controls label{display:flex;flex-direction:column;font-size:11px;color:#5f7385;gap:4px;flex:1 1 220px;min-width:0}
+.md-controls select{width:100%;color:#263e53;background:white;border:1px solid #bcccda;border-radius:4px;padding:7px 8px;font:inherit;font-size:13px}
+.md-controls fieldset{min-width:0;margin:0;padding:0;border:0}.md-controls legend{font-size:11px;color:#5f7385;padding:0 0 4px}
+.md-segmented{display:flex;gap:0;border:1px solid #bcccda;border-radius:4px;overflow:hidden;background:white}
+.md-segmented button{border:0;border-radius:0;padding:7px 9px;font-size:12px;color:#405a71;background:white}
+.md-segmented button+button{border-left:1px solid #cdd9e2}.md-segmented button[aria-pressed=true]{background:#e4f0f5;color:#125a78;font-weight:700}
+.md-extrema{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:7px}
+.md-extreme{padding:9px 11px;border:1px solid #d8e2e9;background:#fff;border-radius:5px;border-left:4px solid}
+.md-min{border-left-color:#bd6c25}.md-max{border-left-color:#047e78}
+.md-extreme span{display:block;font-size:10px;letter-spacing:.06em;font-weight:710;color:#647b8f}
+.md-extreme strong{display:block;margin:2px 0;font-size:22px;line-height:1.25;overflow-wrap:anywhere}
+.md-min strong{color:#a3571d}.md-max strong{color:#04736d}.md-extreme strong small{font-size:12px;font-weight:550}
+.md-extreme p{margin:3px 0 0;color:#5b7184;font-size:11px;overflow-wrap:anywhere}
+.md-diagram{background:#fff;border:1px solid #dce6ec;border-radius:5px;padding:4px 3px 0;min-width:0}
+.md-svg{display:block;width:100%;height:auto;max-height:370px;overflow:visible}
+.md-grid{stroke:#e3ebf0;stroke-width:1}.md-zero-line{stroke:#597282;stroke-width:1.35;stroke-dasharray:5 4}.md-curve{stroke:#166b92;stroke-width:2.2;stroke-linejoin:round;stroke-linecap:round}
+.md-tick,.md-end,.md-axis-title{fill:#425b6d;font:11px system-ui,sans-serif}.md-end{font-size:10px;font-weight:700}.md-axis-title{font-size:12px;font-weight:650}
+.md-chart-caption{display:flex;align-items:center;flex-wrap:wrap;gap:6px 13px;padding:5px 8px 8px;color:#566f83;font-size:10.5px}
+.md-key{white-space:nowrap;display:inline-flex;align-items:center;gap:4px}.md-key i{display:inline-block}.md-key-line{width:17px;height:0;border-top:2px solid #166b92}.md-key-max{width:8px;height:8px;border-radius:50%;background:#047e78}.md-key-min{width:8px;height:8px;background:#bd6c25}
+.md-hover{font-variant-numeric:tabular-nums;flex:1 1 180px;color:#445d70;text-align:right}
+.md-note{margin:6px 2px;font-size:11px;color:#597085;line-height:1.45}
+.md-trace{border:1px solid #d9e4eb;border-radius:4px;margin-top:8px;padding:7px 9px;background:#f0f5f8;color:#4e667a;font-size:11px}
+.md-trace summary{cursor:pointer;font-weight:650;color:#254056}.md-trace p{margin:8px 0}.md-trace dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 9px;margin:8px 0}.md-trace dt{font-weight:650}.md-trace dd{margin:0;overflow-wrap:anywhere}
+@media(max-width:560px){.md-card{padding:8px}.md-extreme strong{font-size:18px}.md-extrema{gap:5px}.md-extreme{padding:7px}.md-hover{text-align:left}.md-controls{align-items:stretch}}

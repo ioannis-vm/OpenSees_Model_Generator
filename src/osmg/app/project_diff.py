@@ -10,12 +10,17 @@ _COLLECTION_KEYS = {
     'sections': 'name',
     'beams': 'name',
     'supports': 'node',
+    'load_patterns': 'name',
     'cases': 'name',
     'combinations': 'name',
+    'mass_sources': 'name',
+    'modal_cases': 'name',
+    'response_spectrum_cases': 'name',
 }
 _LOAD_KEYS = {
     'loads': 'node',
     'member_loads': 'member',
+    'masses': 'node',
 }
 
 
@@ -135,7 +140,7 @@ def semantic_diff(
                 before.get(name, []),
                 after.get(name, []),
                 key,
-                is_case=name == 'cases',
+                is_case=name in {'cases', 'load_patterns', 'mass_sources'},
             )
             for name, key in _COLLECTION_KEYS.items()
         },

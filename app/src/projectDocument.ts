@@ -96,6 +96,10 @@ function completeModel(value: unknown): Project {
     "supports",
     "cases",
     "combinations",
+    "load_patterns",
+    "mass_sources",
+    "modal_cases",
+    "response_spectrum_cases",
   ]);
   if (Object.keys(model).some((key) => !allowed.has(key)))
     throw Error(
@@ -104,17 +108,26 @@ function completeModel(value: unknown): Project {
   for (const key of ["nodes", "sections", "beams", "supports", "cases"]) {
     if (!Object.hasOwn(model, key)) model[key] = [];
   }
-  if (Array.isArray(model.cases))
-    model.cases = model.cases.map((c) => {
-      if (
+  for (const key of ["cases", "load_patterns"]) {
+    if (Array.isArray(model[key]))
+      model[key] = (model[key] as unknown[]).map((c) =>
         c &&
         typeof c === "object" &&
         !Array.isArray(c) &&
         !Object.hasOwn(c, "loads")
-      )
-        return { ...c, loads: [] };
-      return c;
-    });
+          ? { ...c, loads: [] }
+          : c,
+      );
+  }
+  if (Array.isArray(model.mass_sources))
+    model.mass_sources = model.mass_sources.map((source) =>
+      source &&
+      typeof source === "object" &&
+      !Array.isArray(source) &&
+      !Object.hasOwn(source, "masses")
+        ? { ...source, masses: [] }
+        : source,
+    );
   validateProject(model);
   return model;
 }

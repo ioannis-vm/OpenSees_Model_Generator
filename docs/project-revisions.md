@@ -1,7 +1,7 @@
 # Local model revisions for direct and concurrent agents
 
 OSMG stores **model definitions only**: geometry, elements, sections, support
-assignments, unit-system label, and named load cases/combinations. Load cases
+assignments, unit-system label, and named load patterns, cases and combinations. Pattern assignments, case
 and combination factors are model definitions; a selected case, load-step
 count, solver results, manifests and run IDs are not. Each immutable revision
 has a SHA-256 fingerprint of its canonical model JSON, a revision number,
@@ -44,9 +44,9 @@ Revert creates revision 3 using the exact model bytes from revision 1; revision
 and a stale writer still fails the revision-number check.
 
 The semantic diff identifies additions/removals/changes by engineering names:
-nodes, sections, beams, supports (node name), load cases and combinations.
+nodes, sections, beams, supports (node name), load patterns, cases and combinations.
 It also shows changes to individual load assignments per target (including
-duplicate assignments), units, dimensions, combination factors and order
+duplicate assignments), pattern and combination factors, units, dimensions, and order
 changes. Renames appear as remove/add; no identity is guessed.
 
 **Solve an exact snapshot independently**, with execution choices explicit:

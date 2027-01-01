@@ -24,11 +24,15 @@ MAX_NODES = 1000
 MAX_BEAMS = 2000
 MAX_SECTIONS = 256
 MAX_CASES = 50
+MAX_LOAD_PATTERNS = 50
 MAX_COMBINATIONS = 100
 MAX_LOADS = 10000
 MAX_STEPS = 100
 MAX_NODE_STEPS = 50000
 MAX_MEMBER_STEPS = 50000
+MAX_MODES = 100
+MAX_SPECTRUM_ORDINATES = 2000
+MAX_MASS_ASSIGNMENTS = 10000
 
 # Names are labels, never interpreted as commands. Case names are also used
 # by the native workflow for a new directory inside each isolated solve.
@@ -81,12 +85,19 @@ class SectionInput(JsonModel):
 
 
 class BeamInput(JsonModel):
-    """A two-node member referencing an elastic section by name."""
+    """A two-node elastic member with a native OpenSees transformation.
+
+    angle is the local-axis orientation in radians; only 3D frames allow
+    nonzero angle. PDelta and Corotational are per-member options, not
+    global nonlinear analysis settings or SAP-style analysis cases.
+    """
 
     name: Name
     start: Name
     end: Name
     section: Name
+    transf_type: Literal['Linear', 'PDelta', 'Corotational'] = 'Linear'
+    angle: FiniteFloat = 0.0
 
 
 class SupportInput(JsonModel):
@@ -111,14 +122,60 @@ class MemberLoadInput(JsonModel):
     values: list[FiniteFloat] = Field(min_length=2, max_length=3)
 
 
-class CaseInput(JsonModel):
-    """An independent static load case."""
+class LoadPatternInput(JsonModel):
+    """Reusable physical load assignments, without an implicit case or code factors."""
 
     name: Name
     loads: list[NodalLoadInput] = Field(default_factory=list, max_length=MAX_NODES)
     member_loads: list[MemberLoadInput] = Field(
         default_factory=list, max_length=MAX_BEAMS
     )
+
+
+class CaseInput(JsonModel):
+    """Independent static load case applying named patterns simultaneously.
+
+    Legacy inline assignments remain supported but cannot be mixed with
+    pattern factors. An empty mapping represents an inline or unloaded case.
+    Signed and zero factors are valid; no automatic weight or code factors.
+    """
+
+    name: Name
+    loads: list[NodalLoadInput] = Field(default_factory=list, max_length=MAX_NODES)
+    member_loads: list[MemberLoadInput] = Field(
+        default_factory=list, max_length=MAX_BEAMS
+    )
+
+    pattern_factors: dict[Name, FiniteFloat] = Field(
+        default_factory=dict, max_length=MAX_LOAD_PATTERNS
+    )
+
+    @field_validator('pattern_factors', mode='before')
+    @classmethod
+    def validate_pattern_factor_names(cls, value: object) -> object:
+        """Reject separate keys which normalize to the same pattern.
+
+        Raises:
+            ValueError: Pattern keys collide after whitespace normalization.
+        """
+        if isinstance(value, dict):
+            names = [name.strip() for name in value if isinstance(name, str)]
+            if len(names) != len(set(names)):
+                msg = 'Load pattern factor names must be unique after normalization.'
+                raise ValueError(msg)
+        return value
+
+    @model_validator(mode='after')
+    def validate_load_source(self) -> Self:
+        """Reject ambiguous mixing of inline and reusable assignments.
+
+        Raises:
+            ValueError: Both assignment modes have nonempty data.
+        """
+        if self.pattern_factors and (self.loads or self.member_loads):
+            msg = f'Case {self.name!r} cannot mix inline loads and load pattern factors.'
+            raise ValueError(msg)
+        return self
 
 
 class CombinationInput(JsonModel):
@@ -182,11 +239,79 @@ def _size(values: Sequence[object], expected: int, description: str) -> None:
         raise ValueError(msg)
 
 
+def _sum_load(
+    totals: dict[str, list[float]],
+    target: str,
+    values: list[float],
+    factor: float,
+    case_name: str,
+) -> None:
+    previous = totals.get(target, [0.0] * len(values))
+    result = [
+        old + value * factor for old, value in zip(previous, values, strict=True)
+    ]
+    if not all(math.isfinite(value) for value in result):
+        msg = f'Nonfinite effective load at {target!r} in case {case_name!r}.'
+        raise ValueError(msg)
+    totals[target] = result
+
+
+class NodalMassInput(JsonModel):
+    """Explicit diagonal nodal mass, in model-consistent translational/rotary units."""
+
+    node: Name
+    values: list[Nonnegative] = Field(min_length=3, max_length=6)
+
+
+class MassSourceInput(JsonModel):
+    """Named nodal mass assignments; no implicit gravity conversion."""
+
+    name: Name
+    masses: list[NodalMassInput] = Field(default_factory=list, max_length=MAX_NODES)
+
+
+class ModalCaseInput(JsonModel):
+    """Named unstressed linear eigenvalue case."""
+
+    name: Name
+    mass_source: Name
+    num_modes: int = Field(ge=1, le=MAX_MODES)
+
+
+class ResponseSpectrumCaseInput(JsonModel):
+    """Explicit pseudo-spectral accelerations in model length/time squared."""
+
+    name: Name
+    modal_case: Name
+    excitation_dof: int = Field(ge=1, le=3)
+    periods: list[Nonnegative] = Field(
+        min_length=2, max_length=MAX_SPECTRUM_ORDINATES
+    )
+    accelerations: list[Nonnegative] = Field(
+        min_length=2, max_length=MAX_SPECTRUM_ORDINATES
+    )
+
+    @model_validator(mode='after')
+    def validate_ordinates(self) -> Self:
+        """Require equal-length increasing period and acceleration vectors.
+
+        Raises:
+            ValueError: The spectrum ordinates are inconsistent.
+        """
+        if len(self.periods) != len(self.accelerations):
+            msg = 'Spectrum periods and accelerations must have equal lengths.'
+            raise ValueError(msg)
+        if any(b <= a for a, b in zip(self.periods, self.periods[1:], strict=False)):
+            msg = 'Spectrum periods must be strictly increasing.'
+            raise ValueError(msg)
+        return self
+
+
 class ModelInput(JsonModel):
     """A consistent model definition, possibly an incomplete draft.
 
     Contains geometry, sections, connectivity, supports, all named case
-    definitions and optional user-defined combinations. Empty collections
+    definitions, reusable load patterns and optional user-defined combinations. Empty collections
     and unrestrained drafts are permitted. Every present definition and
     reference is validated. This does not execute an analysis or establish
     solve-readiness, structural stability or compliance.
@@ -201,9 +326,22 @@ class ModelInput(JsonModel):
     )
     beams: list[BeamInput] = Field(default_factory=list, max_length=MAX_BEAMS)
     supports: list[SupportInput] = Field(default_factory=list, max_length=MAX_NODES)
+    load_patterns: list[LoadPatternInput] = Field(
+        default_factory=list, max_length=MAX_LOAD_PATTERNS
+    )
     cases: list[CaseInput] = Field(default_factory=list, max_length=MAX_CASES)
     combinations: list[CombinationInput] = Field(
         default_factory=list, max_length=MAX_COMBINATIONS
+    )
+
+    mass_sources: list[MassSourceInput] = Field(
+        default_factory=list, max_length=MAX_CASES
+    )
+    modal_cases: list[ModalCaseInput] = Field(
+        default_factory=list, max_length=MAX_CASES
+    )
+    response_spectrum_cases: list[ResponseSpectrumCaseInput] = Field(
+        default_factory=list, max_length=MAX_CASES
     )
 
     @model_validator(mode='after')
@@ -227,14 +365,18 @@ class ModelInput(JsonModel):
         self._validate_beams(node_names, section_names, coordinates)
         self._validate_load_cases(node_names, beam_names, ndm, ndf)
         self._validate_combinations(case_names)
+        self._validate_dynamic_cases(node_names, case_names, ndm, ndf)
         return self
 
     def _validate_size(self) -> None:
         if (
-            sum(len(case.loads) + len(case.member_loads) for case in self.cases)
+            sum(
+                len(group.loads) + len(group.member_loads)
+                for group in [*self.load_patterns, *self.cases]
+            )
             > MAX_LOADS
         ):
-            msg = f'Model exceeds {MAX_LOADS} total nodal and member loads.'
+            msg = f'Model exceeds {MAX_LOADS} stored nodal and member loads.'
             raise ValueError(msg)
 
     def _validate_load_cases(
@@ -243,22 +385,67 @@ class ModelInput(JsonModel):
         for support in self.supports:
             _reference(support.node, node_names, 'support node')
             _size(support.dofs, ndf, f'Support at {support.node!r}')
-        for case in self.cases:
-            if case.name in {'.', '..'} or case.name.endswith('.'):
-                msg = f'Invalid load case name: {case.name!r}.'
+        pattern_names = _unique(
+            [pattern.name for pattern in self.load_patterns], 'Load pattern'
+        )
+        for group in [*self.load_patterns, *self.cases]:
+            if group.name in {'.', '..'} or group.name.endswith('.'):
+                msg = f'Invalid load pattern or case name: {group.name!r}.'
                 raise ValueError(msg)
-            for load in case.loads:
+            for load in group.loads:
                 _reference(load.node, node_names, 'loaded node')
-                _size(
-                    load.values, ndf, f'Load on {load.node!r} in case {case.name!r}'
-                )
-            for member_load in case.member_loads:
+                _size(load.values, ndf, f'Load on {load.node!r} in {group.name!r}')
+            for member_load in group.member_loads:
                 _reference(member_load.member, beam_names, 'loaded member')
                 _size(
                     member_load.values,
                     ndm,
-                    f'Uniform global load on {member_load.member!r} in case {case.name!r}',
+                    f'Uniform global load on {member_load.member!r} in {group.name!r}',
                 )
+        for case in self.cases:
+            for pattern_name in case.pattern_factors:
+                _reference(
+                    pattern_name,
+                    pattern_names,
+                    f'load pattern in case {case.name!r}',
+                )
+            # Check all cases during model validation, not just the selected run.
+            self.resolved_case_loads(case)
+
+    def resolved_case_loads(
+        self, case: CaseInput
+    ) -> tuple[dict[str, list[float]], dict[str, list[float]]]:
+        """Return effective nodal/global uniform vectors for one static case.
+
+        Multiply the specified reusable patterns by their explicit signed
+        factors, then sum duplicate assignments by exact target name. The
+        factor mapping is visited in sorted order to make arithmetic
+        deterministic under canonical JSON key reordering. Inline loads
+        retain their original additive sequence. All calculations are finite.
+
+        Raises:
+            ValueError: Mixed sources, unknown patterns or nonfinite effective loads.
+        """
+        if case.pattern_factors and (case.loads or case.member_loads):
+            msg = f'Case {case.name!r} cannot mix inline loads and pattern factors.'
+            raise ValueError(msg)
+        patterns = {pattern.name: pattern for pattern in self.load_patterns}
+        sources: list[tuple[CaseInput | LoadPatternInput, float]] = [(case, 1.0)]
+        if case.pattern_factors:
+            sources = []
+            for name, factor in sorted(case.pattern_factors.items()):
+                _reference(
+                    name, set(patterns), f'load pattern in case {case.name!r}'
+                )
+                sources.append((patterns[name], factor))
+        nodal: dict[str, list[float]] = {}
+        member: dict[str, list[float]] = {}
+        for source, factor in sources:
+            for load in source.loads:
+                _sum_load(nodal, load.node, load.values, factor, case.name)
+            for load in source.member_loads:
+                _sum_load(member, load.member, load.values, factor, case.name)
+        return nodal, member
 
     def _validate_combinations(self, case_names: set[str]) -> None:
         _unique(
@@ -271,6 +458,40 @@ class ModelInput(JsonModel):
                     case_names,
                     f'load case referenced by combination {combination.name!r}',
                 )
+
+    def _validate_dynamic_cases(
+        self, node_names: set[str], case_names: set[str], ndm: int, ndf: int
+    ) -> None:
+        source_names = _unique(
+            [source.name for source in self.mass_sources], 'Mass source'
+        )
+        modal_names = _unique([case.name for case in self.modal_cases], 'Modal case')
+        spectrum_names = _unique(
+            [case.name for case in self.response_spectrum_cases],
+            'Response spectrum case',
+        )
+        _unique([*case_names, *modal_names, *spectrum_names], 'Analysis case')
+        if (
+            sum(len(source.masses) for source in self.mass_sources)
+            > MAX_MASS_ASSIGNMENTS
+        ):
+            msg = f'Model exceeds {MAX_MASS_ASSIGNMENTS} nodal mass assignments.'
+            raise ValueError(msg)
+        for source in self.mass_sources:
+            _unique(
+                [mass.node for mass in source.masses],
+                f'Mass node in {source.name!r}',
+            )
+            for mass in source.masses:
+                _reference(mass.node, node_names, 'mass node')
+                _size(mass.values, ndf, f'Mass at {mass.node!r} in {source.name!r}')
+        for case in self.modal_cases:
+            _reference(case.mass_source, source_names, 'modal mass source')
+        for case in self.response_spectrum_cases:
+            _reference(case.modal_case, modal_names, 'response spectrum modal case')
+            if case.excitation_dof > ndm:
+                msg = 'Spectrum excitation DOF must be translational in the model dimensionality.'
+                raise ValueError(msg)
 
     def _validate_sections(self) -> None:
         if self.dimensionality == '3D Frame':
@@ -292,6 +513,9 @@ class ModelInput(JsonModel):
     ) -> None:
         connectivity: set[frozenset[str]] = set()
         for beam in self.beams:
+            if self.dimensionality == '2D Frame' and beam.angle != 0.0:
+                msg = f'Beam {beam.name!r} angle about its local axis is only supported in 3D.'
+                raise ValueError(msg)
             _reference(beam.start, node_names, 'beam start node')
             _reference(beam.end, node_names, 'beam end node')
             _reference(beam.section, section_names, 'beam section')
@@ -304,6 +528,24 @@ class ModelInput(JsonModel):
                 msg = f'Beam {beam.name!r} duplicates an existing member connection.'
                 raise ValueError(msg)
             connectivity.add(pair)
+        self._validate_linear_udl()
+
+    def _validate_linear_udl(self) -> None:
+        nonlinear = {
+            beam.name for beam in self.beams if beam.transf_type != 'Linear'
+        }
+        if not nonlinear:
+            return
+        # Named load patterns and direct cases share the member_loads field.
+        # Older documents may have only direct cases.
+        for group in (*self.cases, *getattr(self, 'load_patterns', ())):
+            for load in group.member_loads:
+                if load.member in nonlinear:
+                    msg = (
+                        f'Uniform member loads require Linear transformation: '
+                        f'member {load.member!r}.'
+                    )
+                    raise ValueError(msg)
 
 
 class AnalyzeRequest(ModelInput):

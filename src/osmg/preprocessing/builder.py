@@ -16,7 +16,7 @@ from osmg.core.common import NDF, NDM, THREE_DIMENSIONAL, TWO_DIMENSIONAL
 from osmg.core.model import Model2D, Model3D
 from osmg.core.osmg_collections import BeamColumnAssembly, ComponentAssembly
 from osmg.creators.component import BarCreator, BeamColumnCreator
-from osmg.model_objects.element import GenericElement
+from osmg.model_objects.element import BeamColumnElement, GenericElement
 from osmg.model_objects.node import Node
 from osmg.model_objects.section import ElasticSection
 from osmg.model_objects.uniaxial_material import Elastic, UniaxialMaterial
@@ -434,6 +434,8 @@ class ModelBuilder:
         local axes for the native beamUniform command. Local-axis values
         must be converted explicitly before using this method. Multiple
         calls on the same member and case add the global load vectors.
+        Uniform member loads are currently supported for Linear geometric
+        transformations only.
 
         Raises:
             ValueError: Incompatible member or load vector.
@@ -448,6 +450,13 @@ class ModelBuilder:
             or self.model.components.get(assembly.uid) is not assembly
         ):
             msg = 'Uniform distributed loads require a beam member of this model.'
+            raise ValueError(msg)
+        if any(
+            isinstance(element, BeamColumnElement)
+            and element.geomtransf.transf_type != 'Linear'
+            for element in assembly.elements.values()
+        ):
+            msg = 'Uniform member loads require Linear transformation.'
             raise ValueError(msg)
 
         ndm = NDM[self.model.dimensionality]

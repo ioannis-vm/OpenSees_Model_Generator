@@ -10,10 +10,13 @@ outside scope.
 
 The reference below is based on CSI's public SAP2000 documentation and the
 OpenSeesPy command reference, checked January 1, 2027. The descriptions of
-Studio's capabilities reflect the workbench development branch in progress;
-consult the corresponding tests and [native analysis contract](static-analysis-api.md)
-for the exact supported inputs. **Native** means a Python OSMG capability that
-is not necessarily exposed in Studio's model schema, menus, or worker.
+Studio's capabilities reflect the workbench development snapshot including
+the native retained-state sequence, the explicit case-batch API, and the
+headless modal/spectrum workflow. Consult the corresponding tests and
+[native analysis contract](static-analysis-api.md) for exact supported inputs.
+**Studio** denotes a GUI action available in this snapshot. **Headless/API**
+denotes a validated direct CLI, JSON or Python service without implying a GUI
+command. **Native** denotes a lower-level Python capability.
 **Next** means proposed implementation, not an existing capability.
 
 ## The engineering workflow to preserve
@@ -43,27 +46,30 @@ separate model format or the only way to execute an engineering workflow.
 
 | Workflow | SAP2000 behavior (public reference) | Studio / OSMG now | Next target |
 |---|---|---|---|
-| New model, units, grids | Blank, grid-only, and structural templates; grids provide coordinate references and drawing aids. [Modeling Process](https://docs.csiamerica.com/help-files/sap/Getting_Started/Modeling_Process.htm), [Example C](https://docs.csiamerica.com/help-files/sap/Example_Problems/Problem_C.htm) | Blank/example frame, declared consistent units, 2D/3D model and orthogonal drawing planes. Native grid system; [building recipe](headless-studio.md) generates explicit spatial framing from named grid lines and levels. A display grid is not yet a full editable structural grid definition. | Grid/level editor with nonuniform coordinates and named elevations; templates preview explicit geometry before commit, no hidden loading or section defaults. Keep model grid metadata distinct from view-only snap grid. SAP's general coordinate grids need not impose an ETABS-style per-story object repository. |
-| Define properties | Materials are reusable property definitions referenced by sections; general, library, and specialized sections may be assigned to objects. [Materials](https://docs.csiamerica.com/help-files/sap/Menus/Define/Material/Define_Materials.htm), [General Section](https://docs.csiamerica.com/help-files/sap/Menus/Define/Section_Properties/Frame_Sections/General_Section.htm) | Elastic frame sections with explicit E, G, A, inertias and torsion; weight per length is descriptive unless assigned as load. Native uniaxial materials, sections and extensible elements. | Named material catalog and named sections referencing material, with effective properties inspectable. User-supplied material/section values and modifiers remain engineering inputs, not a code verdict. |
-| Draw and select | Distinct draw/select cursor modes; a draw command chooses object properties; joints may be created automatically. Perspective drawing snaps to known geometry rather than inventing an arbitrary point in space. [Draw Mode](https://docs.csiamerica.com/help-files/sap/Menus/Draw/Draw_Mode.htm), [Draw Frame](https://docs.csiamerica.com/help-files/sap/Menus/Draw/Draw_Frame_Cable_Tendon.htm), [Snap To](https://docs.csiamerica.com/help-files/sap/Menus/Draw/Snap_To.htm) | Nodes and members created on exact 2D or 3D orthogonal planes, preview, endpoint/midpoint and grid snap; a midpoint operation establishes actual connectivity. Transactional editing and undo/redo. | Clearly separate selection from drawing, support exact coordinates/length, consistent snap tolerance and priority, selection window/crossing, groups, and connectivity inspection. Perspective view remains an inspection tool unless the target is unambiguous. |
-| Edit and replicate | Replication by translation, rotation or reflection can transfer chosen assignments. Groups enable selection/assignment by engineering purpose. [Replicate](https://docs.csiamerica.com/help-files/sap/Menus/Edit/Replicate.htm), [Select Groups](https://docs.csiamerica.com/help-files/sap/Menus/Select/Select/Select_Groups.htm) | Direct model tables/context edits, dependency-aware deletes, member splitting and explicit scripted generation. | Preview-and-commit translation/replicate; select by group, section and level. Transfer assignments only by explicit rule, including orientation of local loads, and remap stable names/references. Reject unresolved overlaps or duplicated physical connections. |
-| Assign restraints, property, axes, releases | Assign after selection and inspect the object on right click. Joint restraints use joint axes; frame orientation and end releases are separate assignments. [Joint Restraints](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Joint/Joint_Restraints.htm), [Frame Axes](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Frame/Frame_Local_Axes.htm), [Releases](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Frame/Frame_Releases_and_Partial_Fixity.htm) | Explicit Boolean support DOFs, section assignment, native member end order and contextual inspection. Python builder accepts geometric transformations; the bounded Studio frame request has historically used a linear elastic member. | Member-level transformation and orientation, individually verified bending releases/partial fixity, explicit joint springs and constraints. Show axes and i/j labels; don't emulate a member hinge by freeing the shared joint's rotational DOF. |
-| Loads, cases and combinations | Named patterns organize assignments; named analysis cases specify what is applied and how it is solved; result combinations act on computed responses. [Patterns](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Pattern/Define_Load_Patterns.htm), [Cases](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Define_Load_Cases.htm), [Combinations](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Combination/Load_Combination.htm) | Named independent static cases each contain signed nodal and full-length uniform global member loads. Named user-factor linear combinations and governing extrema; no automatic provisions. These static cases currently conflate pattern and case concepts. | Distinct pattern definitions/assignments, reusable cases with explicit pattern factors, and combinations that reference cases, not patterns. Deterministic migration from current named cases without changing the loads. |
-| Mass and dynamic functions | Mass derives from explicit mass sources; modal analysis and spectrum/time-history functions are defined independently of static load assignments. [Mass Source](https://docs.csiamerica.com/help-files/sap/Menus/Define/Mass_Source.htm), [Modal Form](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Modal_Form.htm) | Native node mass, modal analysis, transient and pushover solvers; native SRSS nodal spectrum response for diagonal nodal mass. These are not yet general Studio JSON analysis-case types. | Explicit mass ledger and source, modal case first, then spectrum/time-history cases. Record mass origin, period, modal participation, units and damping; never silently infer inertia from the existence of a gravity case. |
-| Analyze | Select which cases to execute, automatically satisfy prerequisites, distinguish never run / blocked / incomplete / completed, review solver log. [Set Cases to Run](https://docs.csiamerica.com/help-files/sap/Menus/Analyze/Set_Load_Cases_to_Run_and_Run_Analysis.htm), [Analysis Options](https://docs.csiamerica.com/help-files/sap/Menus/Analyze/Set_Analysis_Options.htm) | One explicit native static request at a time (multiple isolated requests can run concurrently), recorded steps, checked convergence, request fingerprint, run provenance and equilibrium. | Case list, requested action, dependency DAG, progress and completion state, visible actual solver/integrator settings and warnings. Do not label a partial run complete or present stale data as the current model. |
-| Inspect and export demands | Select case/combination, force component, output station spacing, step; view diagrams, detailed object output, and tabular results. [Force Diagrams](https://docs.csiamerica.com/help-files/sap/Menus/Display/Show_Forces_Stresses/Show_Forces_Stresses_Frames_Cables_Tendons.htm), [Output Stations](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Frame/Frame_Output_Stations.htm), [Tables](https://docs.csiamerica.com/help-files/sap/Database_Tables/Choose_Tables_For_Form.htm) | Deformed model, step selection, named nodal reactions/displacements and labeled native member end actions, JSON export. [Native uniform-load cut helper](frame-demand-results.md) computes signed station demands and exact extrema under its stated assumptions. | Expose true station-based diagrams/tables and extrema for supported analysis types and combinations; pick a member to inspect signed component, governing case, station and units. Distinguish end action, section cut, and stress. |
-| Save, revise, stale output | Automatically lock after analysis; unlocking normally discards results; editing a case invalidates dependent cases. [Model Lock](https://docs.csiamerica.com/help-files/sap/Menus/Options/Locking_and_Unlocking_the_Model.htm), [Case Dependencies](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Define_Load_Cases.htm) | Versioned project files, model-only undo/redo/dirty state, stale in-memory results cleared; local immutable model revisions, compare-and-swap commits and independent snapshot execution. [Project revisions](project-revisions.md) | Use an explicit results-valid / stale state and model-only revision reference. Never mutate a solved snapshot or track run products in model history. An agent can edit a new revision while another solves the old one. |
+| New model, units, grids | Blank, grid-only, and structural templates; grids provide coordinate references and drawing aids. [Modeling Process](https://docs.csiamerica.com/help-files/sap/Getting_Started/Modeling_Process.htm), [Example C](https://docs.csiamerica.com/help-files/sap/Example_Problems/Problem_C.htm) | **Studio:** reference-consistent blank/draft or example frame, declared consistent units, 2D/3D and exact orthogonal drawing planes. **Headless:** [building recipe](../examples/building_frame.py) generates explicit spatial framing, named grid-line/level-derived geometry, reusable load patterns and simultaneous case factors. Native grid system; no full editable structural-grid or template wizard yet. | Named editable nonuniform grids/elevations and previewable templates in Studio, with no hidden loading or section defaults. Keep structural grid definitions distinct from the view-only snap grid; do not impose a story-owned object repository. |
+| Define properties | Materials are reusable property definitions referenced by sections; general, library, and specialized sections may be assigned to objects. [Materials](https://docs.csiamerica.com/help-files/sap/Menus/Define/Material/Define_Materials.htm), [General Section](https://docs.csiamerica.com/help-files/sap/Menus/Define/Section_Properties/Frame_Sections/General_Section.htm) | **Studio:** named elastic sections, explicit E, G, area, inertias, torsion and weight per length (informational unless applied). **Headless:** [historical bundled W-shape catalog](section-catalog.md) supplies geometry for 283 shapes with explicit units and principal-axis mapping; E and G are engineer-supplied. Native uniaxial/section/element types remain available. | Reusable named material definitions referenced by sections; expose the existing catalog in Studio with visible units, principal-axis mapping and actual elastic properties; additional sections by explicit inputs, not automated grades or design checks. |
+| Draw and select | Distinct draw/select cursor modes; a draw command chooses object properties; joints may be created automatically. Perspective drawing snaps to known geometry rather than inventing an arbitrary point in space. [Draw Mode](https://docs.csiamerica.com/help-files/sap/Menus/Draw/Draw_Mode.htm), [Draw Frame](https://docs.csiamerica.com/help-files/sap/Menus/Draw/Draw_Frame_Cable_Tendon.htm), [Snap To](https://docs.csiamerica.com/help-files/sap/Menus/Draw/Snap_To.htm) | **Studio:** distinct draw/select, connected node/member construction on exact 2D or orthogonal 3D planes, preview, grid/endpoint/midpoint snap, orthogonal/exact lengths, connected midpoint split and transactional undo/redo. | Multi-object selection by window/crossing, group, section, label or level; consistent snap tolerance and priority, connectivity inspection, and explicit selection count. Perspective view remains inspection unless target geometry is unambiguous. |
+| Edit and replicate | Replication by translation, rotation or reflection can transfer chosen assignments. Groups enable selection/assignment by engineering purpose. [Replicate](https://docs.csiamerica.com/help-files/sap/Menus/Edit/Replicate.htm), [Select Groups](https://docs.csiamerica.com/help-files/sap/Menus/Select/Select/Select_Groups.htm) | **Studio:** named tables and contextual edits, dependency-aware deletes, member splitting and undo/redo. **Headless:** explicit scripted building generation. | Preview/commit batch move and replicate operations (linear, then mirror/radial); selectively transfer compatible assignments, rotate local-direction references intentionally and remap names without creating duplicate physical connections. |
+| Assign restraints, property, axes, releases | Assign after selection and inspect the object on right click. Joint restraints use joint axes; frame orientation and end releases are separate assignments. [Joint Restraints](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Joint/Joint_Restraints.htm), [Frame Axes](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Frame/Frame_Local_Axes.htm), [Releases](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Frame/Frame_Releases_and_Partial_Fixity.htm) | **Studio and native static request:** fixed DOFs, sections, i/j ordering, explicit per-member Linear/PDelta/Corotational and 3D local angle, including member property dialog. [Transformation contract](member-transformations.md) validates orientation and rejects uniform member loads on non-Linear members and invalid linear superposition. | Named/batch property and restraint assignments, axis visualization and validated bending releases, partial fixity, rigid offsets, springs and constraints. Preserve physical orientation when connectivity is reversed; do not fake a frame release by unfixing a shared joint. |
+| Loads, cases and combinations | Named patterns organize assignments; named analysis cases specify what is applied and how it is solved; result combinations act on computed responses. [Patterns](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Pattern/Define_Load_Patterns.htm), [Cases](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Define_Load_Cases.htm), [Combinations](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Combination/Load_Combination.htm) | **Studio and model schema:** distinct reusable patterns and assignments, independent static cases with explicit simultaneous pattern factors, named user-factor response-combination definitions. Legacy inline cases remain valid but cannot mix assignment sources. **Headless:** solve each case with its actual factored patterns, or combine compatible linear completed results and identify governing extrema. No automatic code factors or self-weight loading. | Complete batch pattern assignments and combination result browsing in Studio; combination diagrams only under the verified compatible linear contract. Define dependent analysis recipes separately from run selection, and clearly show effective loads before execution. |
+| Mass and dynamic functions | Mass derives from explicit mass sources; modal analysis and spectrum/time-history functions are defined independently of static load assignments. [Mass Source](https://docs.csiamerica.com/help-files/sap/Menus/Define/Mass_Source.htm), [Modal Form](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Modal_Form.htm) | **Headless/native:** [named explicit diagonal nodal mass sources, modal cases and SRSS spectrum cases](modal-response-spectrum.md) are model definitions and revision-diff data; isolated modal/spectrum CLI and Python run actual unstressed Linear eigenanalysis and modal displacements/participations and unsigned SRSS nodal or relative peaks. **Studio:** model-only mass source, modal and explicit spectrum editors with safe references. No browser modal/RSA solve or result UI yet; low-level transient/pushover remain native. | Studio modal/spectrum execution dialogues, eigenmode and participation tables and correctly labeled SRSS results. Explicit engineer-defined weight-to-mass rules, later verified time-history inputs/damping, CQC, modal member demands and missing-mass treatment; no automatic adequacy or code spectra. |
+| Analyze | Select which cases to execute, automatically satisfy prerequisites, distinguish never run / blocked / incomplete / completed, review solver log. [Set Cases to Run](https://docs.csiamerica.com/help-files/sap/Menus/Analyze/Set_Load_Cases_to_Run_and_Run_Analysis.htm), [Analysis Options](https://docs.csiamerica.com/help-files/sap/Menus/Analyze/Set_Analysis_Options.htm) | **Studio:** single static cases or explicit Set Cases to Run dialog, independent sequential/parallel batch execution, per-case success/partial failure, cached in-session inspection without rerun and actual native step/result provenance. **Headless/API:** explicit case selection, bounded parallel [independent batch API](batch-analysis-api.md), partial/failed outcomes and checked complete results. **Native Python:** [retained-state static sequence](static-sequence.md) with staged load additions, converged domain carryover and not-run successors; not a GUI or frozen tangent solve. | Explicit case-dependency and sequential loading controls with verified preload/step status; extend the current ephemeral per-case result browser to dependent and dynamic cases. Keep solver settings visible; never mix independent, sequential or frozen-reference analysis semantics. |
+| Inspect and export demands | Select case/combination, force component, output station spacing, step; view diagrams, detailed object output, and tabular results. [Force Diagrams](https://docs.csiamerica.com/help-files/sap/Menus/Display/Show_Forces_Stresses/Show_Forces_Stresses_Frames_Cables_Tendons.htm), [Output Stations](https://docs.csiamerica.com/help-files/sap/Menus/Assign/Frame/Frame_Output_Stations.htm), [Tables](https://docs.csiamerica.com/help-files/sap/Database_Tables/Choose_Tables_For_Form.htm) | **Studio:** deformed shape, recorded-step selector, named displacement/reaction/end-action tables and JSON/CSV export; selected-member diagram/detail uses the demand API for verified Linear member section cuts, signed components and exact governing stations. **Native/API:** [uniform-load cut and result convention](frame-demand-results.md), exact extrema and checked provenance. Non-Linear member end actions are available but not reconstructed section diagrams. | Full-model force-diagram overlays and case/compatible-combination browsing, governing station and source in exportable tables, then discontinuity/offset-aware and shell/solid responses. Distinguish native end actions, signed section demands and stress. |
+| Save, revise, stale output | Automatically lock after analysis; unlocking normally discards results; editing a case invalidates dependent cases. [Model Lock](https://docs.csiamerica.com/help-files/sap/Menus/Options/Locking_and_Unlocking_the_Model.htm), [Case Dependencies](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Define_Load_Cases.htm) | **Studio:** versioned project files, model-only undo/redo/dirty state, stale result clearing, opt-in local revision history/commit/diff/revert UI with conflict-safe compare-and-swap. **Headless/API:** reference-valid draft validation, immutable model snapshots, compare-and-swap commits and independent execution; [revision contract](project-revisions.md) excludes run selection/results. | Connect per-case status and inspectable results to immutable model/request identities, explicit dependency invalidation, and clear revision comparison in the user workflow. Never make edits to a solved snapshot or store analysis products in model revisions. |
 
 ## Analysis semantics that must not be disguised
 
 ### 1. Load patterns are not solve requests
 
-A simple migration can preserve today's convenient one-load-case workflow:
-for every existing named static case, create a pattern carrying exactly its
-assignments and create an independent static analysis-case definition with a
-1.0 reference to that pattern. A new pattern may offer to create the matching
-static case, as [SAP2000 does](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Define_Load_Cases.htm),
-but the definitions must remain independently inspectable and editable.
+Studio now exposes distinct pattern and case definitions. Existing inline
+cases remain valid, or can be deliberately converted to a pattern carrying
+the same assignments and a case referencing that pattern with factor 1.0.
+The schema forbids mixing nonempty inline assignments and a case's pattern
+factor map. A creation convenience can offer a matching case, as
+[SAP2000 does](https://docs.csiamerica.com/help-files/sap/Menus/Define/Load_Cases/Define_Load_Cases.htm),
+provided both definitions remain independently inspectable and editable.
+See [the headless pattern example](headless-studio.md) and the
+[explicit batch execution API](batch-analysis-api.md).
 
 For example, suppose an engineer explicitly supplies `Dead` and `Wind`
 patterns. A named analysis case may reference the two patterns with signed
@@ -92,8 +98,9 @@ CSI's [Geometric Nonlinearity Parameters](https://docs.csiamerica.com/help-files
 belong to the nonlinear case definition. In OpenSees, beam-column coordinate
 transformation is an element-level choice, made using
 [`geomTransf`](https://openseespydoc.readthedocs.io/en/latest/src/geomTransf.html).
-A model may contain members with different transformation types. Studio should
-make these assignments visible and inspectable:
+A model may contain members with different transformation types. Studio's
+frame property editor now exposes these assignments; see
+[the verified native transformation contract](member-transformations.md):
 
 - **Linear:** reference-geometry transformation for independent linear-elastic
   calculations, subject to other element/material/constraint assumptions.
@@ -107,9 +114,11 @@ make these assignments visible and inspectable:
   Do not silently ignore or approximate a load when the requested
   formulation cannot apply it.
 
-A case dialogue can show available analysis algorithms and summarize the
-selected members' transformations; it must not silently change all element
-definitions. End-release flags, partial-fixity springs and offsets must map
+A future case dialogue can show available analysis algorithms and summarize
+the selected members' transformations; it must not silently change all
+element definitions. The current API rejects uniform member loads on
+PDelta/Corotational members and the linear combination and section-cut
+tools refuse non-Linear models/members where their assumptions do not hold. End-release flags, partial-fixity springs and offsets must map
 to native formulation-specific capabilities, not arbitrary generic Boolean
 flags. The [elastic beam-column reference](https://openseespydoc.readthedocs.io/en/latest/src/elasticBeamColumn.html)
 documents its particular release options. For unsupported release/element
@@ -134,23 +143,30 @@ its reported incremental loading, and additional nonlinearity is not
 considered in that linear increment.
 
 Do not claim this behavior merely because OpenSees can continue from a
-previous converged state. Provide three clearly distinguished execution
-recipes as their numerical implementations are verified:
+previous converged state. Keep three clearly distinguished execution recipes:
 
-1. Independent solve from the initialized model, with the selected loading.
-2. State-dependent continuation: solve an explicit preload, require successful
+1. **Implemented, Studio and headless/API:** independent solve from the
+   initialized model, with the selected simultaneous pattern factors.
+   Batch runs remain independent from one another.
+2. **Implemented, native Python:** [state-dependent static continuation](static-sequence.md).
+   Solve an explicit preload, require successful
    convergence, keep the committed domain and freeze existing patterns using
    [`loadConst`](https://openseespydoc.readthedocs.io/en/stable/src/loadConst.html).
    Reconfigure the next step with
    [`wipeAnalysis`](https://openseespydoc.readthedocs.io/en/latest/src/wipeAnalysis.html)
    and the next pattern, retaining the domain rather than calling
    [`wipe`](https://openseespydoc.readthedocs.io/en/latest/src/wipe.html).
-   Distinguish full post-preload responses from increments relative to the
-   preload state. This is not a frozen-tangent linear analysis.
-3. A verified linearized solve about a specified committed reference
-   stiffness, with that reference identified and only the requested
-   incremental loading reported. This remains a separate future feature
-   until the implementation and analytical tests establish its meaning.
+   The native sequence returns total committed displacements, reactions and
+   local end actions at each stage's own load factor, with explicit case
+   scales and failed/not-run stages. It does not return incremental deltas
+   automatically, does not reinitialize between stages, and is not frozen
+   tangent analysis. It has bounded fixed-support elastic-frame scope and
+   is not yet a Studio/REST sequence workflow.
+3. **Not implemented:** a verified linearized solve about a specified
+   committed reference stiffness, with that reference identified and only
+   the requested incremental loading reported. This remains a separate
+   future feature until implementation and analytical tests establish
+   its meaning.
 
 Cases depending on earlier states need a declared dependency graph and cannot
 reuse a stale or failed prerequisite. A fresh worker can deterministically
@@ -164,9 +180,10 @@ the section material is elastic.
 ### 4. Mass, modes, analysis controls and completion
 
 A mass source is a physically different definition from a force pattern.
-Support explicit nodal/translational/rotational mass, consistent unit handling
-and, where implemented, element mass and engineer-selected conversion of
-weight to mass. Avoid counting both element mass and the same converted
+The model schema now supports named, explicit diagonal nodal translational
+mass and rotational inertia; they are not automatically calculated from
+weight. Future element mass and engineer-selected weight-to-mass conversion
+must specify their source and consistent units. Avoid counting both element mass and the same converted
 self-weight. The [CSI mass-source form](https://docs.csiamerica.com/help-files/sap/Menus/Define/Mass_Source.htm)
 and the OpenSees [nodal mass command](https://openseespydoc.readthedocs.io/en/latest/src/mass.html)
 are useful behavioral references.
@@ -174,11 +191,16 @@ are useful behavioral references.
 Modal cases need positive verified modal properties from the intended
 stiffness state, a mass ledger and mode count. The OpenSees
 [modal properties](https://openseespydoc.readthedocs.io/en/latest/src/modalProperties.html)
-reference explains normalization and participation. Existing OSMG
-response-spectrum results are SRSS nodal displacement/relative displacement
-estimates under stated diagonal-mass and well-separated-mode assumptions;
-do not claim CQC, complete modal force recovery or code spectra until
-implemented. For time history, expose acceleration/time units, damping,
+reference explains normalization and participation. The
+[headless modal and SRSS workflow](modal-response-spectrum.md) stores named
+mass/modal/spectrum definitions in the model and runs an isolated native
+child process when explicitly requested. It checks unstressed Linear
+members, diagonal nodal masses and modal bounds, and reports labeled
+periods, participation properties, signed modal contributions and unsigned
+SRSS nodal/relative peak estimates under well-separated-mode assumptions.
+It does not expose a Studio modal/RSA solve or automatically combine
+directions; CQC, complete modal force recovery, prestressed modal states
+and code spectra remain outside current support. For time history, expose acceleration/time units, damping,
 sampling and integration settings, and whether reported displacements or
 accelerations are relative/absolute (see
 [UniformExcitation](https://openseespydoc.readthedocs.io/en/latest/src/uniformExcitation.html)).
@@ -203,11 +225,15 @@ do not rename them into a conventional section diagram without a documented
 equilibrium and sign transformation. See
 [OSMG frame-demand conventions](frame-demand-results.md).
 
-A useful display should have a case/combination selector, component, step,
-automatic or user scale, clear axis/units labels, and a selected-member
-detail plot/table. For supported uniform-load elastic members, signed extrema
-and physical positions should come from the verified equilibrium solution,
-not nearest plotted sample. For future concentrated or changing distributed
+The current Studio selected-member detail dialog calls the native
+section-demand API and shows signed component curves, exact governing
+min/max positions and units for supported Linear members, for the selected
+recorded step. The [uniform-load result contract](frame-demand-results.md)
+derives section cuts from actual recorded end actions and factored loads;
+the exact extrema come from the verified equilibrium solution, not the
+nearest plotted point. The remaining display target is a full-model
+case/compatible-combination selector and member-force overlays in addition
+to selected-member detail plots and tables. For future concentrated or changing distributed
 loads, station selection must include discontinuity sides and actual
 connection/offset boundaries. A result-combination envelope must identify
 the controlling source or combination separately for each response; its
@@ -227,9 +253,10 @@ warn or clear the current result view on incompatible model change, keep
 explicitly exported results identifiable by their immutable model/request
 fingerprint, and do not treat them as results for the new head revision.
 
-See [Project revisions](project-revisions.md) for compare-and-swap editing
-and immutable snapshots, and [Headless Studio](headless-studio.md) for direct
-invocation. Native solving is isolated per request so agents can work on
+See [Project revisions](project-revisions.md) for the available Studio and
+direct compare-and-swap history, revision diff and non-destructive revert,
+and [Headless Studio](headless-studio.md) and the
+[local batch analysis API](batch-analysis-api.md) for direct invocation. Native solving is isolated per request so agents can work on
 different snapshots at the same time. All GUI actions should use the same
 validated model operations as agent automation. This is not an assertion that
 SAP2000 lacks automation: [CSI describes its own API and model/result table
@@ -242,38 +269,50 @@ inspectable assumptions, direct data access and no embedded design policy.
 Prioritize coherent vertical slices (schema, native translation, GUI/CLI,
 results and verification together), not extra menu entries alone.
 
-1. **Complete the linear frame workflow.** Separate patterns and independent
-   cases with exact migration; implement signed selected-member load
-   inspection, member-oriented axes and station diagrams, table export and
-   user-defined combinations. Verify a cantilever, simply supported uniform
-   beam, reversed connectivity, inclined 3D member, signed combination and
-   intermediate-load-step extrema. Compare end actions and section cuts
-   against independent equilibrium/closed-form expectations.
-2. **Model creation and assignments.** Named grids/levels, exact templates,
-   grouped selection and linear replication with controlled assignment
-   copying, reusable material/section properties and supported releases/
-   springs. Test topology and shared joint identity, transformation of local
-   axes/load direction on edits, section/reference updates, no hidden
-   duplicate loads, undo and semantic revision diff.
-3. **Case execution and nonlinear geometry.** Expose per-member transformations
-   and their supported loads, then explicit pattern application and preload
-   dependencies. Verify PDelta response against a documented analytical or
-   native benchmark; verify the held-preload/secondary response and its
-   absolute/incremental distinction. Refuse unsupported load-formulation
-   pairings and invalid superposition. Check blocked prerequisite, partial
-   convergence, result invalidation and parallel independent workers.
-4. **Mass and dynamic cases.** Build explicit mass sources and modal cases,
-   then connect supported spectrum and transient workflows. Test analytical
-   single-/multi-DOF benchmarks, modal mass and periods, signed relative
-   response before SRSS, time/unit conversions and damping. Do not promise
-   results outside the verified modal/transient assumptions.
-5. **General OpenSees elements and large models.** Promote the existing
-   native element/recorder abstraction into named object definitions with
-   explicit topology, units, DOFs, response schemas and rendering primitives;
-   start with verified wall/shell/brick examples. Make result data lazy and
-   selection-linked rather than rebuilding the viewport for every frame.
-   Mixed-DOF and integration-point response assumptions require explicit
-   validation and benchmarks.
+1. **New model, grid and template workflow.** Bring the verified explicit
+   pattern-based building recipe into Studio: named nonuniform grids/levels,
+   previewable templates and explicit section/loads. Verify coordinates,
+   shared joint identity, generated pattern assignments, no hidden loads,
+   and one transactional model revision per accepted operation.
+2. **Selection, replication and assignment productivity.** Build a real
+   multi-object selection set with window/crossing and named filters/groups;
+   linear replication first, then mirror/radial with controlled assignment
+   copying. Apply section, restraint, pattern load and transformation
+   assignments to the chosen compatible objects, preserving identity,
+   connectivity and local direction. Test undo/diff, duplicates and
+   dependency-aware renaming and deletion.
+3. **Reusable material and connection properties.** Expose the existing
+   section catalog safely; introduce named material reuse and visible
+   effective properties. Add only validated releases, partial fixity,
+   offsets and springs with explicit native semantics. Test a released
+   simply supported beam, rigid offsets/clear length, reversed connectivity,
+   unequal 3D principal inertias and local-axis rotations; fail closed for
+   unsupported formulations. Preserve the existing signed demand checks.
+4. **Analysis selection, dependencies and result browsing.** Studio now
+   supports explicit independent case selection, per-case completion/failure
+   and browsing current complete results without model-history commits.
+   Expose native retained-state sequences with
+   explicit load additions, dependency/status display and total vs
+   incremental response labeling. Keep any future frozen-tangent option
+   distinct. Finish compatible linear combination browsing, full-model
+   member-force overlays and exact station tables. Verify actual case
+   selection, partial/blocked runs, native equilibrium, provenance, model-edit
+   invalidation and concurrent independent workers.
+5. **Mass and modal/spectrum UI, then dynamic cases.** Studio now edits and
+   inspects explicit nodal mass sources, modal cases and SRSS spectrum
+   definitions. Connect its run and result display to the verified direct
+   workflow. Show mode shapes
+   and participation and unsigned SRSS responses correctly, never as a
+   simultaneous deformed shape. Extend with independently verified
+   time-history settings and response types; test unit conversions,
+   damping, modal normalization, relative response and unsupported-state
+   rejection. No automatic code spectrum/adequacy decision.
+6. **General OpenSees elements and larger models.** Promote the native
+   element/recorder abstraction into named object definitions with explicit
+   topology, units, DOFs, response schemas and rendering primitives; start
+   with verified wall/shell/brick examples. Cache topology and load results
+   as needed. Mixed-DOF and integration-point response assumptions need
+   explicit validation and analytical benchmarks.
 
 A slice is finished only when the same model can be created, checked,
 executed and inspected from the GUI and a direct programmatic interface;

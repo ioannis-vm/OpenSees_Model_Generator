@@ -7,18 +7,34 @@ import {
   type ReactNode,
 } from "react";
 import "./menus.css";
+import {
+  type Beam,
+  type Dimension,
+  type FrameTransformation,
+  transformations,
+} from "./model";
 
-type CaseSummary = { name: string; loads?: readonly unknown[] };
+type CaseSummary = {
+  name: string;
+  loads?: readonly unknown[];
+  member_loads?: readonly unknown[];
+  pattern_factors?: Record<string, number>;
+};
 type CaseDialogProps = {
   cases: readonly CaseSummary[];
   initialCaseName?: string;
   onCancel: () => void;
 };
 
-export type LoadCaseChange = { originalName?: string; name: string };
+export type LoadCaseChange = {
+  originalName?: string;
+  name: string;
+  patternFactors: Record<string, number>;
+};
 export type AnalysisOptions = { caseName: string; steps: number };
 
 type ModalProps = {
+  submitLabel?: string;
   title: string;
   children: ReactNode;
   error?: string;
@@ -26,12 +42,13 @@ type ModalProps = {
   onCancel: () => void;
 };
 
-function DesktopDialog({
+export function DesktopDialog({
   title,
   children,
   error,
   onSubmit,
   onCancel,
+  submitLabel = "OK",
 }: ModalProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -83,7 +100,7 @@ function DesktopDialog({
         </div>
         <div className="studio-dialog-actions">
           <button type="submit" className="studio-dialog-ok">
-            OK
+            {submitLabel}
           </button>
           <button type="button" onClick={onCancel}>
             Cancel
@@ -104,24 +121,39 @@ function uniqueCaseName(cases: readonly CaseSummary[]) {
 export function LoadCaseDialog({
   cases,
   initialCaseName,
+  patterns = [],
   onCommit,
   onCancel,
 }: CaseDialogProps & {
-  onCommit: (change: LoadCaseChange) => void;
+  patterns?: readonly { name: string }[];
+  onCommit: (change: LoadCaseChange) => void | string;
 }) {
   const initial =
     cases.find((item) => item.name === initialCaseName)?.name ?? "";
   const [originalName, setOriginalName] = useState(initial);
   const [name, setName] = useState(initial || uniqueCaseName(cases));
+  const [factors, setFactors] = useState<Record<string, string>>(() =>
+    factorDraft(initial),
+  );
   const [error, setError] = useState("");
   const selectorId = useId();
   const nameId = useId();
   const typeId = useId();
   const current = cases.find((item) => item.name === originalName);
-
+  const hasInline = !!current?.loads?.length || !!current?.member_loads?.length;
+  function factorDraft(name: string) {
+    const values = cases.find((c) => c.name === name)?.pattern_factors ?? {};
+    return Object.fromEntries(
+      patterns.map((p) => [
+        p.name,
+        Object.hasOwn(values, p.name) ? String(values[p.name]) : "",
+      ]),
+    );
+  }
   function choose(value: string) {
     setOriginalName(value);
     setName(value || uniqueCaseName(cases));
+    setFactors(factorDraft(value));
     setError("");
   }
 
@@ -135,7 +167,21 @@ export function LoadCaseDialog({
     }
     if (originalName && !current)
       return setError("This load case no longer exists.");
-    onCommit({ originalName: originalName || undefined, name: trimmed });
+    const entered = Object.entries(factors).filter(([, v]) => v.trim() !== "");
+    if (entered.some(([, v]) => !Number.isFinite(Number(v))))
+      return setError("Pattern factors must be finite numbers.");
+    if (hasInline && entered.length)
+      return setError(
+        "This case has inline loads; remove them before referencing a pattern.",
+      );
+    const failure = onCommit({
+      originalName: originalName || undefined,
+      name: trimmed,
+      patternFactors: Object.fromEntries(
+        entered.map(([pattern, value]) => [pattern, Number(value)]),
+      ),
+    });
+    if (failure) setError(failure);
   }
 
   return (
@@ -189,6 +235,44 @@ export function LoadCaseDialog({
           Assign loads separately.
         </p>
       </fieldset>
+      {patterns.length > 0 && (
+        <fieldset className="studio-dialog-group">
+          <legend>Load patterns and scale factors</legend>
+          {hasInline ? (
+            <p className="studio-dialog-note">
+              This legacy case has explicit inline assignments. Remove those
+              assignments before using reusable load patterns. They are never
+              silently converted or discarded.
+            </p>
+          ) : (
+            <>
+              {patterns.map((pattern) => (
+                <div key={pattern.name} className="studio-dialog-field">
+                  <label>{pattern.name}</label>
+                  <input
+                    aria-label={"Pattern factor " + pattern.name}
+                    type="number"
+                    step="any"
+                    value={factors[pattern.name] ?? ""}
+                    placeholder="Not included"
+                    onChange={(e) =>
+                      setFactors((old) => ({
+                        ...old,
+                        [pattern.name]: e.target.value,
+                      }))
+                    }
+                  />
+                </div>
+              ))}
+              <p className="studio-dialog-note">
+                Blank means not included. Enter explicit signed factors,
+                including zero if desired. No code factors or automatic
+                self-weight are assumed.
+              </p>
+            </>
+          )}
+        </fieldset>
+      )}
     </DesktopDialog>
   );
 }
@@ -397,6 +481,179 @@ export function LoadCombinationDialog({
         This stores a model definition only. The browser solves individual named
         cases; combined demands are evaluated through the headless workflow.
       </p>
+    </DesktopDialog>
+  );
+}
+
+export function LoadPatternDialog({
+  patterns,
+  initialName,
+  onCommit,
+  onCancel,
+}: {
+  patterns: readonly { name: string }[];
+  initialName?: string;
+  onCommit: (change: { originalName?: string; name: string }) => void;
+  onCancel: () => void;
+}) {
+  const existing = patterns.find((p) => p.name === initialName);
+  let suffix = 1;
+  while (patterns.some((p) => p.name === "PATTERN" + suffix)) suffix++;
+  const [name, setName] = useState(existing?.name ?? "PATTERN" + suffix),
+    [error, setError] = useState("");
+  function commit() {
+    const trimmed = name.trim();
+    if (
+      !trimmed ||
+      patterns.some((p) => p.name === trimmed && p.name !== existing?.name)
+    ) {
+      setError("Enter a nonempty unique load pattern name.");
+      return;
+    }
+    onCommit({ originalName: existing?.name, name: trimmed });
+  }
+  return (
+    <DesktopDialog
+      title="Define Load Pattern"
+      error={error}
+      onSubmit={commit}
+      onCancel={onCancel}
+    >
+      <fieldset className="studio-dialog-group">
+        <legend>Reusable load assignment</legend>
+        <div className="studio-dialog-field">
+          <label>Pattern name</label>
+          <input
+            aria-label="Load pattern name"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              setError("");
+            }}
+            autoFocus
+          />
+        </div>
+        <p className="studio-dialog-note">
+          A pattern stores explicit nodal and global uniform member loads. Named
+          static load cases reference patterns with user-entered scale factors.
+          No automatic self-weight or load-type/code behavior is assumed.
+        </p>
+      </fieldset>
+    </DesktopDialog>
+  );
+}
+
+export function FrameMemberDialog({
+  member,
+  dimension,
+  nodeNames,
+  sectionNames,
+  onCommit,
+  onCancel,
+}: {
+  member: Beam;
+  dimension: Dimension;
+  nodeNames: string[];
+  sectionNames: string[];
+  onCommit: (next: Beam) => string | undefined;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState(member),
+    [angle, setAngle] = useState(String(member.angle ?? 0)),
+    [error, setError] = useState("");
+  function commit() {
+    const value = Number(angle);
+    if (!angle.trim() || !Number.isFinite(value)) {
+      setError("Local angle must be finite.");
+      return;
+    }
+    if (dimension === "2D Frame" && value !== 0) {
+      setError("The local angle must be zero in 2D.");
+      return;
+    }
+    const failure = onCommit({
+      ...draft,
+      name: draft.name.trim(),
+      angle: dimension === "2D Frame" ? 0 : value,
+      transf_type: draft.transf_type ?? "Linear",
+    });
+    if (failure) setError(failure);
+  }
+  return (
+    <DesktopDialog
+      title="Frame Member Properties"
+      error={error}
+      onSubmit={commit}
+      onCancel={onCancel}
+    >
+      <fieldset className="studio-dialog-group">
+        <legend>Connectivity and section</legend>
+        <div className="studio-dialog-field">
+          <label>Member name</label>
+          <input
+            aria-label="Frame member name"
+            value={draft.name}
+            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+          />
+        </div>
+        {(["start", "end", "section"] as const).map((k) => (
+          <div className="studio-dialog-field" key={k}>
+            <label>{k}</label>
+            <select
+              aria-label={"Frame member " + k}
+              value={draft[k]}
+              onChange={(e) => setDraft({ ...draft, [k]: e.target.value })}
+            >
+              {(k === "section" ? sectionNames : nodeNames).map((n) => (
+                <option key={n}>{n}</option>
+              ))}
+            </select>
+          </div>
+        ))}
+      </fieldset>
+      <fieldset className="studio-dialog-group">
+        <legend>Native OpenSees geometric transformation</legend>
+        <div className="studio-dialog-field">
+          <label>Transformation</label>
+          <select
+            aria-label="Frame transformation"
+            value={draft.transf_type ?? "Linear"}
+            onChange={(e) =>
+              setDraft({
+                ...draft,
+                transf_type: e.target.value as FrameTransformation,
+              })
+            }
+          >
+            {transformations.map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+        </div>
+        <div className="studio-dialog-field">
+          <label>Local angle (rad)</label>
+          <input
+            aria-label="Frame local angle radians"
+            type="number"
+            step="any"
+            value={dimension === "2D Frame" ? "0" : angle}
+            disabled={dimension === "2D Frame"}
+            onChange={(e) => setAngle(e.target.value)}
+          />
+        </div>
+        <p className="studio-dialog-note">
+          For nonvertical 3D members, the angle rotates the default local y
+          (global +Z projected normal to local x) by the right-hand rule about
+          i→j local +x. For vertical members it is the horizontal azimuth of
+          local z. In 2D angle is fixed at zero.
+        </p>
+        <p className="studio-dialog-note">
+          Linear, PDelta and Corotational are per-member OpenSees
+          transformations, not a SAP global nonlinear-analysis setting.
+          Non-Linear member uniform loads and derived section-cut diagrams are
+          not supported.
+        </p>
+      </fieldset>
     </DesktopDialog>
   );
 }

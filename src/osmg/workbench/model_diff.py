@@ -19,7 +19,11 @@ _COLLECTION_LABELS = {
     'beams': 'Members',
     'sections': 'Sections',
     'supports': 'Supports',
+    'load_patterns': 'Load patterns',
     'cases': 'Load cases',
+    'mass_sources': 'Mass sources',
+    'modal_cases': 'Modal cases',
+    'response_spectrum_cases': 'Response spectrum cases',
     'combinations': 'Load combinations',
 }
 _LOAD_LABELS = {'loads': 'Nodal loads', 'member_loads': 'Member loads'}
@@ -65,32 +69,27 @@ def _field_row(
     )
 
 
-def _load_rows(
-    case_name: str, collection: str, changes: dict[str, Any]
+def _assignment_rows(
+    parent: str, category: str, field: str, changes: dict[str, Any]
 ) -> list[dict[str, str]]:
-    category = _LOAD_LABELS[collection]
+    """Flatten a grouped semantic assignment diff, retaining target identity."""
     rows = [
-        _row(
-            category, f'{case_name} → {target}', 'assignments', 'added', after=values
-        )
+        _row(category, f'{parent} → {target}', field, 'added', after=values)
         for target, values in changes['added'].items()
     ]
     rows.extend(
-        _row(
-            category,
-            f'{case_name} → {target}',
-            'assignments',
-            'removed',
-            before=values,
-        )
+        _row(category, f'{parent} → {target}', field, 'removed', before=values)
         for target, values in changes['removed'].items()
     )
     rows.extend(
-        _field_row(category, f'{case_name} → {target}', 'assignments', values)
+        _field_row(category, f'{parent} → {target}', field, values)
         for target, values in changes['changed'].items()
     )
     if changes['order_changed']:
-        rows.append(_row(category, case_name, 'assignment order', 'reordered'))
+        order_field = (
+            'assignment order' if field == 'assignments' else f'{field} order'
+        )
+        rows.append(_row(category, parent, order_field, 'reordered'))
     return rows
 
 
@@ -112,8 +111,29 @@ def _engineering_rows(report: dict[str, Any]) -> list[dict[str, str]]:
         )
         for name, fields in changes['changed'].items():
             for field, change in fields.items():
-                if collection == 'cases' and field in _LOAD_LABELS:
-                    rows.extend(_load_rows(name, field, change))
+                if (
+                    collection in {'cases', 'load_patterns'}
+                    and field in _LOAD_LABELS
+                ):
+                    assignment_category = _LOAD_LABELS[field]
+                    if collection == 'load_patterns':
+                        assignment_category = (
+                            f'Pattern {assignment_category.lower()}'
+                        )
+                    rows.extend(
+                        _assignment_rows(
+                            name, assignment_category, 'assignments', change
+                        )
+                    )
+                elif {
+                    'added',
+                    'removed',
+                    'changed',
+                    'order_changed',
+                } <= change.keys():
+                    # A future named collection may carry its own grouped
+                    # assignment diff; use the engine's identities and values.
+                    rows.extend(_assignment_rows(name, category, field, change))
                 else:
                     rows.append(_field_row(category, name, field, change))
         if changes['order_changed']:

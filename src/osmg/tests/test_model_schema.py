@@ -179,6 +179,10 @@ def test_empty_and_partial_draft_definition() -> None:
         'supports': [],
         'cases': [],
         'combinations': [],
+        'load_patterns': [],
+        'mass_sources': [],
+        'modal_cases': [],
+        'response_spectrum_cases': [],
     }
     with pytest.raises(ValidationError):
         AnalyzeRequest.model_validate({**model.model_dump(), 'case_name': 'D'})

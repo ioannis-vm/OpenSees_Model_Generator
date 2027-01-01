@@ -17,6 +17,16 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 from starlette.staticfiles import StaticFiles
 
+from osmg.app.batch_api import (
+    AnalyzeBatchRequest,
+    AnalyzeBatchResponse,
+    analyze_batch,
+)
+from osmg.app.member_demands import (
+    MemberDemandRequest,
+    MemberDemandResponse,
+    derive_member_demands,
+)
 from osmg.app.project_api import register_project_routes
 from osmg.app.project_store import ProjectStore
 from osmg.app.schemas import (
@@ -207,6 +217,17 @@ def create_app(
     @application.post('/api/analyze', response_model=AnalyzeResponse)
     def analyze(request: AnalyzeRequest) -> AnalyzeResponse:
         return _solve(request)
+
+    @application.post('/api/analyze-batch', response_model=AnalyzeBatchResponse)
+    def run_batch(request: AnalyzeBatchRequest) -> AnalyzeBatchResponse:
+        return analyze_batch(request, _solve)
+
+    @application.post('/api/member-demands', response_model=MemberDemandResponse)
+    def member_demands(request: MemberDemandRequest) -> MemberDemandResponse:
+        try:
+            return derive_member_demands(request)
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     register_project_routes(application, store)
 

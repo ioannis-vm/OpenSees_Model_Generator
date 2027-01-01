@@ -10,11 +10,19 @@ export type Section = {
   j_mod?: number;
   weight_per_length?: number;
 };
+export type FrameTransformation = "Linear" | "PDelta" | "Corotational";
+export const transformations: FrameTransformation[] = [
+  "Linear",
+  "PDelta",
+  "Corotational",
+];
 export type Beam = {
   name: string;
   start: string;
   end: string;
   section: string;
+  transf_type?: FrameTransformation;
+  angle?: number;
 };
 export type Support = { node: string; dofs: boolean[] };
 export type Load = { node: string; values: number[] };
@@ -23,8 +31,27 @@ export type MemberLoad = {
   coordinate_system: "global";
   values: number[];
 };
-export type Case = { name: string; loads: Load[]; member_loads?: MemberLoad[] };
+export type LoadAssignments = { loads: Load[]; member_loads?: MemberLoad[] };
+export type LoadPattern = { name: string } & LoadAssignments;
+export type Case = {
+  name: string;
+  pattern_factors?: Record<string, number>;
+} & LoadAssignments;
 export type LoadCombination = { name: string; factors: Record<string, number> };
+export type NodalMass = { node: string; values: number[] };
+export type MassSource = { name: string; masses: NodalMass[] };
+export type ModalCase = {
+  name: string;
+  mass_source: string;
+  num_modes: number;
+};
+export type ResponseSpectrumCase = {
+  name: string;
+  modal_case: string;
+  excitation_dof: number;
+  periods: number[];
+  accelerations: number[];
+};
 export type Project = {
   name: string;
   dimensionality: Dimension;
@@ -34,7 +61,11 @@ export type Project = {
   beams: Beam[];
   supports: Support[];
   cases: Case[];
+  load_patterns?: LoadPattern[];
   combinations?: LoadCombination[];
+  mass_sources?: MassSource[];
+  modal_cases?: ModalCase[];
+  response_spectrum_cases?: ResponseSpectrumCase[];
 };
 export type ViewModel = {
   nodes: Node[];
@@ -86,7 +117,9 @@ export type Page =
   | "members"
   | "supports"
   | "loads"
+  | "patterns"
   | "combinations"
+  | "dynamics"
   | "results";
 export const example: Project = {
   name: "Cantilever · verification model",
@@ -143,7 +176,35 @@ export function changeDimension(
   dimensionality: Dimension,
 ): Project {
   if (p.dimensionality === dimensionality) return p;
+  if (
+    (p.mass_sources?.length ?? 0) ||
+    (p.modal_cases?.length ?? 0) ||
+    (p.response_spectrum_cases?.length ?? 0)
+  )
+    throw Error(
+      "Dimension conversion is unavailable while mass, modal or spectrum definitions exist. Revise those definitions before converting the model.",
+    );
   const to3 = dimensionality === "3D Frame";
+  const negate = (value: number) => (value === 0 ? 0 : -value);
+  const changeOwner = <T extends LoadAssignments>(c: T): T => ({
+    ...c,
+    loads: c.loads.map((l) => ({
+      ...l,
+      values: to3
+        ? [l.values[0], 0, l.values[1], 0, negate(l.values[2]), 0]
+        : [l.values[0], l.values[2], negate(l.values[4])],
+    })),
+    ...(c.member_loads
+      ? {
+          member_loads: c.member_loads.map((l) => ({
+            ...l,
+            values: to3
+              ? [l.values[0], 0, l.values[1]]
+              : [l.values[0], l.values[2]],
+          })),
+        }
+      : {}),
+  });
   return {
     ...p,
     dimensionality,
@@ -159,25 +220,11 @@ export function changeDimension(
         ? [s.dofs[0], true, s.dofs[1], true, s.dofs[2], true]
         : [s.dofs[0], s.dofs[2], s.dofs[4]],
     })),
-    cases: p.cases.map((c) => ({
-      ...c,
-      loads: c.loads.map((l) => ({
-        ...l,
-        values: to3
-          ? [l.values[0], 0, l.values[1], 0, -l.values[2], 0]
-          : [l.values[0], l.values[2], -l.values[4]],
-      })),
-      ...(c.member_loads
-        ? {
-            member_loads: c.member_loads.map((l) => ({
-              ...l,
-              values: to3
-                ? [l.values[0], 0, l.values[1]]
-                : [l.values[0], l.values[2]],
-            })),
-          }
-        : {}),
-    })),
+    beams: p.beams.map((b) => (to3 ? b : { ...b, angle: 0 })),
+    cases: p.cases.map(changeOwner),
+    ...(p.load_patterns
+      ? { load_patterns: p.load_patterns.map(changeOwner) }
+      : {}),
   };
 }
 export function validateProject(value: unknown): asserts value is Project {
@@ -227,6 +274,14 @@ export function validateProject(value: unknown): asserts value is Project {
   )
     throw Error("Section properties must be finite and positive.");
   if (
+    p.sections.some(
+      (s) =>
+        s.weight_per_length !== undefined &&
+        (!Number.isFinite(s.weight_per_length) || s.weight_per_length < 0),
+    )
+  )
+    throw Error("Section weight per length must be finite and nonnegative.");
+  if (
     p.dimensionality === "3D Frame" &&
     p.sections.some(
       (s) =>
@@ -251,6 +306,18 @@ export function validateProject(value: unknown): asserts value is Project {
   const coordinates = new Map(p.nodes.map((n) => [n.name, n.coordinates]));
   const connectivity = new Set<string>();
   for (const beam of p.beams) {
+    if (
+      (beam.transf_type !== undefined &&
+        !transformations.includes(beam.transf_type)) ||
+      (beam.angle !== undefined &&
+        (typeof beam.angle !== "number" || !Number.isFinite(beam.angle))) ||
+      (ndm === 2 && (beam.angle ?? 0) !== 0)
+    )
+      throw Error(
+        "Invalid frame transformation or local angle on " +
+          beam.name +
+          ". A 2D angle must be zero.",
+      );
     const a = coordinates.get(beam.start)!,
       b = coordinates.get(beam.end)!;
     if (Math.hypot(...a.map((x, i) => x - b[i])) <= 1e-12)
@@ -271,32 +338,77 @@ export function validateProject(value: unknown): asserts value is Project {
     new Set(p.supports.map((s) => s.node)).size !== p.supports.length
   )
     throw Error("Invalid or duplicate supports.");
+  const patterns = p.load_patterns === undefined ? [] : p.load_patterns;
+  if (!Array.isArray(patterns) || patterns.length > 50)
+    throw Error("Invalid load patterns (maximum 50).");
+  names(patterns, "load pattern");
+  const patternNames = new Set(patterns.map((p) => p.name));
+  const owners: LoadAssignments[] = [...p.cases, ...patterns];
   if (
-    p.cases.some(
+    owners.some(
       (c) =>
         !Array.isArray(c.loads) ||
-        c.loads.some((l) => !nodes.has(l.node) || !numericArray(l.values, ndf)),
+        c.loads.length > 1000 ||
+        c.loads.some(
+          (l) => !l || !nodes.has(l.node) || !numericArray(l.values, ndf),
+        ),
     )
   )
     throw Error("Invalid nodal load vector or reference.");
-  const beamNames = new Set(p.beams.map((b) => b.name));
+  const beamMap = new Map(p.beams.map((b) => [b.name, b]));
   if (
-    p.cases.some(
+    owners.some(
       (c) =>
         c.member_loads !== undefined &&
         (!Array.isArray(c.member_loads) ||
+          c.member_loads.length > 2000 ||
           c.member_loads.some(
             (l) =>
               !l ||
-              !beamNames.has(l.member) ||
+              !beamMap.has(l.member) ||
               l.coordinate_system !== "global" ||
-              !numericArray(l.values, ndm),
+              !numericArray(l.values, ndm) ||
+              (beamMap.get(l.member)?.transf_type ?? "Linear") !== "Linear",
           )),
     )
   )
     throw Error(
-      "Invalid member load. Use finite global force-per-length vectors on existing members.",
+      "Invalid member load: use finite global force-per-length vectors on existing Linear members.",
     );
+  if (
+    owners.reduce(
+      (count, owner) =>
+        count + owner.loads.length + (owner.member_loads?.length ?? 0),
+      0,
+    ) > 10000
+  )
+    throw Error("The model exceeds 10,000 load assignments.");
+  for (const c of p.cases) {
+    if (c.pattern_factors === undefined) continue;
+    if (
+      !c.pattern_factors ||
+      typeof c.pattern_factors !== "object" ||
+      Array.isArray(c.pattern_factors)
+    )
+      throw Error("Invalid case pattern factor map.");
+    const factors = Object.entries(c.pattern_factors);
+    if (
+      factors.length > 50 ||
+      factors.some(
+        ([name, value]) =>
+          !patternNames.has(name) ||
+          typeof value !== "number" ||
+          !Number.isFinite(value),
+      )
+    )
+      throw Error(
+        "Load case pattern factors must be finite and reference existing patterns.",
+      );
+    if (factors.length && (c.loads.length || (c.member_loads?.length ?? 0)))
+      throw Error(
+        "A load case cannot mix inline assignments and referenced patterns.",
+      );
+  }
   if (p.combinations !== undefined) {
     if (!Array.isArray(p.combinations) || p.combinations.length > 100)
       throw Error(
@@ -331,6 +443,328 @@ export function validateProject(value: unknown): asserts value is Project {
         );
     }
   }
+  const masses = p.mass_sources === undefined ? [] : p.mass_sources;
+  const modal = p.modal_cases === undefined ? [] : p.modal_cases;
+  const spectra =
+    p.response_spectrum_cases === undefined ? [] : p.response_spectrum_cases;
+  if (
+    !Array.isArray(masses) ||
+    !Array.isArray(modal) ||
+    !Array.isArray(spectra) ||
+    [masses, modal, spectra].some((list) => list.length > 50)
+  )
+    throw Error(
+      "Invalid dynamic definitions; each collection accepts up to 50 definitions.",
+    );
+  names(masses, "mass source");
+  names(modal, "modal case");
+  names(spectra, "response spectrum case");
+  const allNames = [...p.cases, ...modal, ...spectra].map((c) => c.name);
+  if (new Set(allNames).size !== allNames.length)
+    throw Error(
+      "Static, modal and response spectrum case names must be unique together.",
+    );
+  if (
+    masses.some(
+      (source) =>
+        !Array.isArray(source.masses) ||
+        source.masses.length > 1000 ||
+        source.masses.some(
+          (m) =>
+            !m ||
+            !nodes.has(m.node) ||
+            !numericArray(m.values, ndf) ||
+            m.values.some((value) => value < 0),
+        ) ||
+        new Set(source.masses.map((m) => m.node)).size !== source.masses.length,
+    ) ||
+    masses.reduce((count, source) => count + source.masses.length, 0) > 10000
+  )
+    throw Error(
+      "Mass sources require unique existing nodes and finite nonnegative translational/rotary mass values.",
+    );
+  const massNames = new Set(masses.map((s) => s.name)),
+    modalNames = new Set(modal.map((c) => c.name));
+  if (
+    modal.some(
+      (c) =>
+        !massNames.has(c.mass_source) ||
+        !Number.isInteger(c.num_modes) ||
+        c.num_modes < 1 ||
+        c.num_modes > 100,
+    )
+  )
+    throw Error("Modal cases require an existing mass source and 1–100 modes.");
+  if (
+    spectra.some(
+      (c) =>
+        !modalNames.has(c.modal_case) ||
+        !Number.isInteger(c.excitation_dof) ||
+        c.excitation_dof < 1 ||
+        c.excitation_dof > ndm ||
+        !Array.isArray(c.periods) ||
+        !Array.isArray(c.accelerations) ||
+        c.periods.length < 2 ||
+        c.periods.length > 2000 ||
+        c.periods.length !== c.accelerations.length ||
+        c.periods.some(
+          (x, i) =>
+            typeof x !== "number" ||
+            !Number.isFinite(x) ||
+            x < 0 ||
+            (i > 0 && x <= c.periods[i - 1]),
+        ) ||
+        c.accelerations.some(
+          (x) => typeof x !== "number" || !Number.isFinite(x) || x < 0,
+        ),
+    )
+  )
+    throw Error(
+      "Response spectrum definitions require an existing modal case, translational excitation DOF and paired nonnegative ordinates with strictly increasing periods.",
+    );
+}
+export function allAnalysisCaseNames(project: Project): string[] {
+  return [
+    ...project.cases,
+    ...(project.modal_cases ?? []),
+    ...(project.response_spectrum_cases ?? []),
+  ].map((c) => c.name);
+}
+export function renameMassSource(
+  project: Project,
+  oldName: string,
+  newName: string,
+): Project {
+  const list = project.mass_sources ?? [];
+  if (
+    !newName.trim() ||
+    !list.some((s) => s.name === oldName) ||
+    list.some((s) => s.name === newName && s.name !== oldName)
+  )
+    throw Error("Mass source name must be nonempty and unique.");
+  return {
+    ...project,
+    mass_sources: list.map((s) =>
+      s.name === oldName ? { ...s, name: newName } : s,
+    ),
+    ...(project.modal_cases
+      ? {
+          modal_cases: project.modal_cases.map((c) =>
+            c.mass_source === oldName ? { ...c, mass_source: newName } : c,
+          ),
+        }
+      : {}),
+  };
+}
+export function deleteMassSource(project: Project, name: string): Project {
+  if (project.modal_cases?.some((c) => c.mass_source === name))
+    throw Error(
+      "Remove references from modal cases before deleting this mass source.",
+    );
+  return {
+    ...project,
+    mass_sources: (project.mass_sources ?? []).filter((s) => s.name !== name),
+  };
+}
+export function replaceModalCase(
+  project: Project,
+  oldName: string | undefined,
+  next: ModalCase,
+): Project {
+  if (
+    !next.name.trim() ||
+    allAnalysisCaseNames(project).some((n) => n === next.name && n !== oldName)
+  )
+    throw Error(
+      "Analysis case name must be unique across static, modal and spectrum definitions.",
+    );
+  const modal_cases = oldName
+    ? (project.modal_cases ?? []).map((c) => (c.name === oldName ? next : c))
+    : [...(project.modal_cases ?? []), next];
+  const updated = {
+    ...project,
+    modal_cases,
+    ...(project.response_spectrum_cases
+      ? {
+          response_spectrum_cases: project.response_spectrum_cases.map((c) =>
+            c.modal_case === oldName ? { ...c, modal_case: next.name } : c,
+          ),
+        }
+      : {}),
+  };
+  validateProject(updated);
+  return updated;
+}
+export function deleteModalCase(project: Project, name: string): Project {
+  if (project.response_spectrum_cases?.some((c) => c.modal_case === name))
+    throw Error(
+      "Remove references from spectrum cases before deleting this modal case.",
+    );
+  return {
+    ...project,
+    modal_cases: (project.modal_cases ?? []).filter((c) => c.name !== name),
+  };
+}
+export function replaceSpectrumCase(
+  project: Project,
+  oldName: string | undefined,
+  next: ResponseSpectrumCase,
+): Project {
+  if (
+    !next.name.trim() ||
+    allAnalysisCaseNames(project).some((n) => n === next.name && n !== oldName)
+  )
+    throw Error(
+      "Analysis case name must be unique across static, modal and spectrum definitions.",
+    );
+  const response_spectrum_cases = oldName
+    ? (project.response_spectrum_cases ?? []).map((c) =>
+        c.name === oldName ? next : c,
+      )
+    : [...(project.response_spectrum_cases ?? []), next];
+  const updated = { ...project, response_spectrum_cases };
+  validateProject(updated);
+  return updated;
+}
+export function hasPatternFactors(c: Case | undefined): boolean {
+  return !!c?.pattern_factors && Object.keys(c.pattern_factors).length > 0;
+}
+export function renameLoadPattern(
+  project: Project,
+  oldName: string,
+  newName: string,
+): Project {
+  const patterns = project.load_patterns ?? [];
+  if (
+    !newName.trim() ||
+    !patterns.some((p) => p.name === oldName) ||
+    patterns.some((p) => p.name === newName && p.name !== oldName)
+  )
+    throw Error("Load pattern name must be nonempty and unique.");
+  if (oldName === newName) return project;
+  return {
+    ...project,
+    load_patterns: patterns.map((p) =>
+      p.name === oldName ? { ...p, name: newName } : p,
+    ),
+    cases: project.cases.map((c) =>
+      c.pattern_factors
+        ? {
+            ...c,
+            pattern_factors: Object.fromEntries(
+              Object.entries(c.pattern_factors).map(([name, value]) => [
+                name === oldName ? newName : name,
+                value,
+              ]),
+            ),
+          }
+        : c,
+    ),
+  };
+}
+export function deleteLoadPattern(project: Project, name: string): Project {
+  const patterns = project.load_patterns ?? [];
+  if (!patterns.some((p) => p.name === name))
+    throw Error("Load pattern not found.");
+  const references = project.cases.filter(
+    (c) => c.pattern_factors && Object.hasOwn(c.pattern_factors, name),
+  );
+  if (references.length)
+    throw Error(
+      "Remove the pattern reference from load cases first: " +
+        references.map((c) => c.name).join(", ") +
+        ".",
+    );
+  return { ...project, load_patterns: patterns.filter((p) => p.name !== name) };
+}
+export function loadOwners(project: Project): LoadAssignments[] {
+  return [...project.cases, ...(project.load_patterns ?? [])];
+}
+
+/** Actual case load preview, with the same explicit global pattern factors
+ * as the native backend. This computes applied loads, not solver results. */
+export function effectiveCaseLoads(project: Project, c: Case): LoadAssignments {
+  if (!hasPatternFactors(c))
+    return { loads: c.loads, member_loads: c.member_loads ?? [] };
+  const nodal = new Map<string, number[]>(),
+    member = new Map<string, number[]>();
+  function sum(
+    target: Map<string, number[]>,
+    name: string,
+    values: number[],
+    factor: number,
+  ) {
+    const previous = target.get(name) ?? values.map(() => 0);
+    const next = values.map((value, i) => previous[i] + value * factor);
+    if (next.some((v) => !Number.isFinite(v)))
+      throw Error("Scaled load exceeds finite numeric range.");
+    target.set(name, next);
+  }
+  for (const [name, factor] of Object.entries(c.pattern_factors ?? {})) {
+    const pattern = project.load_patterns?.find((p) => p.name === name);
+    if (!pattern) throw Error("Unknown load pattern: " + name);
+    for (const load of pattern.loads)
+      sum(nodal, load.node, load.values, factor);
+    for (const load of pattern.member_loads ?? [])
+      sum(member, load.member, load.values, factor);
+  }
+  return {
+    loads: [...nodal].map(([node, values]) => ({ node, values })),
+    member_loads: [...member].map(([member, values]) => ({
+      member,
+      coordinate_system: "global",
+      values,
+    })),
+  };
+}
+
+/** Atomic member edit preserving distributed-load references. */
+export function replaceMember(
+  project: Project,
+  oldName: string,
+  next: Beam,
+): Project {
+  const old = project.beams.find((b) => b.name === oldName);
+  if (
+    !old ||
+    !next.name.trim() ||
+    project.beams.some((b) => b.name === next.name && b.name !== oldName)
+  )
+    throw Error("Member name must be unique and nonempty.");
+  if (
+    (next.transf_type ?? "Linear") !== "Linear" &&
+    loadOwners(project).some((c) =>
+      c.member_loads?.some((l) => l.member === oldName),
+    )
+  )
+    throw Error(
+      "Non-Linear member transformations do not support uniform member loads. Remove those loads first.",
+    );
+  // An optional default should not create a model edit merely because a
+  // property dialog was opened and confirmed without changing it.
+  next = { ...next };
+  if (old.transf_type === undefined && next.transf_type === "Linear")
+    delete next.transf_type;
+  if (old.angle === undefined && next.angle === 0) delete next.angle;
+  const mapOwner = <T extends LoadAssignments>(owner: T): T =>
+    owner.member_loads
+      ? {
+          ...owner,
+          member_loads: owner.member_loads.map((l) =>
+            l.member === oldName ? { ...l, member: next.name } : l,
+          ),
+        }
+      : owner;
+  const updated = {
+    ...project,
+    beams: project.beams.map((b) => (b.name === oldName ? next : b)),
+    cases: project.cases.map(mapOwner),
+    ...(project.load_patterns
+      ? { load_patterns: project.load_patterns.map(mapOwner) }
+      : {}),
+  };
+  validateProject(updated);
+  return updated;
 }
 /** Rename a model load case and every explicit combination reference atomically. */
 export function renameLoadCase(
@@ -341,7 +775,9 @@ export function renameLoadCase(
   if (
     !newName.trim() ||
     !project.cases.some((c) => c.name === oldName) ||
-    project.cases.some((c) => c.name === newName && c.name !== oldName)
+    allAnalysisCaseNames(project).some(
+      (name) => name === newName && name !== oldName,
+    )
   )
     throw Error("Load case name must be nonempty and unique.");
   if (oldName === newName) return project;
@@ -439,6 +875,7 @@ export function applyDrawing(
   const nodes = [...original.nodes],
     beams = [...original.beams];
   let cases = original.cases;
+  let patterns = original.load_patterns;
   const splitNames: string[] = [];
 
   function requireNode(name: string): Node {
@@ -521,7 +958,7 @@ export function applyDrawing(
       // Global uniform force per length is unchanged on each child segment.
       // Inheriting its value (not half of it) preserves the total applied
       // distributed load and allows atomic undo/redo of the full operation.
-      cases = cases.map((c) => {
+      const splitLoads = <T extends LoadAssignments>(c: T): T => {
         const loads =
           c.member_loads?.filter((l) => l.member === beam.name) ?? [];
         return loads.length
@@ -529,15 +966,17 @@ export function applyDrawing(
               ...c,
               member_loads: [
                 ...(c.member_loads ?? []),
-                ...loads.map((load) => ({
-                  ...load,
+                ...loads.map((l) => ({
+                  ...l,
                   member: secondName,
-                  values: [...load.values],
+                  values: [...l.values],
                 })),
               ],
             }
           : c;
-      });
+      };
+      cases = cases.map(splitLoads);
+      if (patterns) patterns = patterns.map(splitLoads);
       splitNames.push(beam.name + " → " + beam.name + " + " + secondName);
       return node;
     }
@@ -570,7 +1009,15 @@ export function applyDrawing(
     nodes.length !== original.nodes.length ||
     beams.length !== original.beams.length;
   return {
-    project: changed ? { ...original, nodes, beams, cases } : original,
+    project: changed
+      ? {
+          ...original,
+          nodes,
+          beams,
+          cases,
+          ...(patterns ? { load_patterns: patterns } : {}),
+        }
+      : original,
     selection,
     message:
       (changed ? (end ? "Drew member " : "Drew node ") : "Reused node ") +

@@ -235,3 +235,138 @@ def test_real_headless_spatial_solve_equilibrium(tmp_path: Path) -> None:
             ]
             != 0.0
         )
+
+
+def _pattern_recipe() -> BuildingInput:
+    inline = BuildingInput.model_validate(_recipe()).model_dump(mode='json')
+    gravity, wind, unloaded = inline['cases']
+    inline['load_patterns'] = [
+        {
+            'name': 'G',
+            'floor_forces': gravity['floor_forces'],
+            'point_loads': gravity['point_loads'],
+        },
+        {
+            'name': 'W',
+            'floor_forces': wind['floor_forces'],
+            'point_loads': wind['point_loads'],
+        },
+    ]
+    inline['cases'] = [
+        {'name': 'Gravity', 'pattern_factors': {'G': 1.0}},
+        {'name': 'LateralX', 'pattern_factors': {'W': 1.0}},
+        {'name': 'Simultaneous', 'pattern_factors': {'G': 1.2, 'W': -0.75}},
+        unloaded,
+    ]
+    inline['combinations'] = [
+        {'name': 'UserCombo', 'factors': {'Gravity': 1.2, 'LateralX': -0.75}}
+    ]
+    return BuildingInput.model_validate(inline)
+
+
+def test_pattern_reuse_legacy_parity_and_canonical_document() -> None:
+    from osmg.app.model_document import canonical_model_document  # noqa: PLC0415
+
+    legacy = building_frame(BuildingInput.model_validate(_recipe()))
+    request = building_frame(_pattern_recipe())
+    assert request.nodes == legacy.nodes
+    assert request.beams == legacy.beams
+    assert len(request.load_patterns) == 2
+    assert [len(pattern.loads) for pattern in request.load_patterns] == [18, 18]
+    assert all(not case.loads for case in request.cases)
+    assert request.cases[2].pattern_factors == {'G': 1.2, 'W': -0.75}
+    assert request.combinations[0].factors == {'Gravity': 1.2, 'LateralX': -0.75}
+    gravity, wind = [
+        request.resolved_case_loads(case)[0] for case in request.cases[:2]
+    ]
+    for old_case, new_case in zip(legacy.cases[:2], request.cases[:2], strict=True):
+        assert legacy.resolved_case_loads(old_case) == request.resolved_case_loads(
+            new_case
+        )
+    combined, uniform = request.resolved_case_loads(request.cases[2])
+    assert not uniform
+    for node in combined:
+        np.testing.assert_allclose(
+            combined[node],
+            1.2 * np.array(gravity[node]) - 0.75 * np.array(wind[node]),
+        )
+    np.testing.assert_allclose(
+        np.sum(list(combined.values()), axis=0), [-45_750, 0, -1_478_400, 0, -225, 0]
+    )
+    model = canonical_model_document(request)
+    assert 'case_name' not in model
+    assert 'steps' not in model
+    assert len(model['load_patterns']) == 2
+    assert model['combinations'][0]['name'] == 'UserCombo'
+
+
+def test_pattern_validation_and_mixed_inline_rejected() -> None:
+    spec = _pattern_recipe()
+    data = spec.model_dump(mode='json')
+    data['cases'][0]['floor_forces'] = data['load_patterns'][0]['floor_forces']
+    with pytest.raises(ValidationError, match='cannot mix inline'):
+        BuildingInput.model_validate(data)
+    bad_case = spec.cases[0].model_copy(update={'pattern_factors': {'Missing': 1.0}})
+    with pytest.raises(ValueError, match='Unknown load pattern'):
+        building_frame(
+            spec.model_copy(update={'cases': [bad_case, *spec.cases[1:]]})
+        )
+    bad_combination = spec.combinations[0].model_copy(
+        update={'factors': {'Missing': 1.0}}
+    )
+    with pytest.raises(ValueError, match='Unknown load case'):
+        building_frame(spec.model_copy(update={'combinations': [bad_combination]}))
+    data = spec.model_dump(mode='json')
+    data['cases'][0]['pattern_factors'] = {'G': 1.0, ' G ': 2.0}
+    with pytest.raises(ValidationError, match='unique after normalization'):
+        BuildingInput.model_validate(data)
+
+
+def test_real_pattern_case_native_equilibrium_and_legacy_parity(
+    tmp_path: Path,
+) -> None:
+    """Distinct cases share patterns, with true simultaneous native load application."""
+    pytest.importorskip('openseespy.opensees')
+    from osmg.app.worker import solve  # noqa: PLC0415
+
+    request = building_frame(_pattern_recipe())
+    legacy = building_frame(BuildingInput.model_validate(_recipe()))
+    coords = {node.name: np.array(node.coordinates) for node in request.nodes}
+
+    def resultant(vectors: dict[str, list[float]]) -> np.ndarray:
+        total = np.zeros(6)
+        for name, values in vectors.items():
+            force = np.array(values[:3])
+            total[:3] += force
+            total[3:] += np.array(values[3:]) + np.cross(coords[name], force)
+        return total
+
+    for case in request.cases[:3]:
+        current = request.model_copy(update={'case_name': case.name})
+        result = solve(current, tmp_path / f'pattern-{case.name}')
+        nodal, uniform = request.resolved_case_loads(case)
+        assert not uniform
+        applied = resultant(nodal)
+        reactions = resultant(
+            {
+                support.node: result.steps[-1].reactions[support.node]
+                for support in request.supports
+            }
+        )
+        for block in (slice(0, 3), slice(3, 6)):
+            tolerance = max(1.0, float(np.max(np.abs(applied[block])))) * 1e-7
+            np.testing.assert_allclose(
+                (applied + reactions)[block], 0.0, atol=tolerance, rtol=0.0
+            )
+        if case.name != 'Simultaneous':
+            old = solve(
+                legacy.model_copy(update={'case_name': case.name}),
+                tmp_path / f'inline-{case.name}',
+            )
+            for node in coords:
+                np.testing.assert_allclose(
+                    result.steps[-1].displacements[node],
+                    old.steps[-1].displacements[node],
+                    rtol=1e-9,
+                    atol=1e-10,
+                )
